@@ -8,6 +8,7 @@ import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem, TagI
 import { Icon } from './components/Icon';
 import { saveData, loadData, deleteData } from './lib/db';
 import { Calculator } from './components/Calculator';
+import { PresenterRaffle } from './components/PresenterRaffle';
 import { TagPanel } from './components/TagPanel';
 
 declare const pdfjsLib: any;
@@ -188,6 +189,7 @@ const App: React.FC = () => {
   const autoSaveMessageTimeoutRef = useRef<number | null>(null);
   const [autoSaveOpacity, setAutoSaveOpacity] = useState(0);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+  const [isPresenterRaffleOpen, setIsPresenterRaffleOpen] = useState(false);
   const [isTagPanelVisible, setIsTagPanelVisible] = useState(false);
   
   // Presentation mode state
@@ -396,6 +398,7 @@ const App: React.FC = () => {
         setIsLoadModalOpen(false);
         setIsShareModalOpen(false);
         setIsCalculatorOpen(false);
+        setIsPresenterRaffleOpen(false);
         setIsTagPanelVisible(false);
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -1106,6 +1109,13 @@ const App: React.FC = () => {
                 </div>
               )}
             <button
+                onClick={() => setIsPresenterRaffleOpen(prev => !prev)}
+                title="Presenter Raffle"
+                className={`p-2 rounded-lg shadow-md transition-colors ${isPresenterRaffleOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}
+             >
+                <Icon name="raffle" />
+             </button>
+            <button
                 onClick={() => setIsCalculatorOpen(prev => !prev)}
                 title="Calculator"
                 className={`p-2 rounded-lg shadow-md transition-colors ${isCalculatorOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}
@@ -1386,6 +1396,7 @@ const App: React.FC = () => {
         </div>
       )}
       {isCalculatorOpen && <Calculator onClose={() => setIsCalculatorOpen(false)} />}
+      {isPresenterRaffleOpen && <PresenterRaffle onClose={() => setIsPresenterRaffleOpen(false)} />}
     </div>
   );
 };
