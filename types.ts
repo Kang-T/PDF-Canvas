@@ -1,4 +1,6 @@
-export type Tool = 'select' | 'hand' | 'pen' | 'highlighter' | 'rectangle' | 'eraser' | 'text';
+export type ShapeType = 'rectangle' | 'circle' | 'triangle' | 'pentagon';
+export type Tool = 'select' | 'hand' | 'pen' | 'highlighter' | 'rectangle' | 'circle' | 'triangle' | 'pentagon' | 'sticker' | 'tag' | 'eraser' | 'text';
+export type StickerType = 'like' | 'star' | 'smile' | 'question' | 'homework' | 'love';
 
 export interface ToolOptions {
   strokeColor: string;
@@ -7,6 +9,8 @@ export interface ToolOptions {
   fontSize: number;
   isBold: boolean;
   isItalic: boolean;
+  stickerType: StickerType;
+  stickerSize: number;
 }
 
 export interface Transform {
@@ -34,6 +38,7 @@ export interface ImageItem extends CanvasItemBase {
   width: number;
   height: number;
   dataUrl: string;
+  isPdfPage?: boolean;
 }
 
 export interface PathItem extends CanvasItemBase {
@@ -44,8 +49,9 @@ export interface PathItem extends CanvasItemBase {
   isHighlighter: boolean;
 }
 
-export interface RectangleItem extends CanvasItemBase {
-  type: 'rectangle';
+export interface ShapeItem extends CanvasItemBase {
+  type: 'shape';
+  shape: ShapeType;
   width: number;
   height: number;
   strokeColor: string;
@@ -65,5 +71,18 @@ export interface TextItem extends CanvasItemBase {
     height: number;
 }
 
+export interface StickerItem extends CanvasItemBase {
+  type: 'sticker';
+  stickerType: StickerType;
+  width: number;
+  height: number;
+  dataUrl: string;
+}
 
-export type CanvasItem = ImageItem | PathItem | RectangleItem | TextItem;
+export interface TagItem extends CanvasItemBase {
+  type: 'tag';
+  title: string;
+}
+
+
+export type CanvasItem = ImageItem | PathItem | ShapeItem | TextItem | StickerItem | TagItem;

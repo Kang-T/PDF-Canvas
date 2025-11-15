@@ -1,18 +1,101 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { Canvas } from './components/Canvas';
 import { Toolbar } from './components/Toolbar';
+import { PresentationToolbar } from './components/PresentationToolbar';
 import { FileUploadButton } from './components/FileUploadButton';
-import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem } from './types';
+import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem, TagItem, StickerItem } from './types';
 import { Icon } from './components/Icon';
 import { saveData, loadData, deleteData } from './lib/db';
+import { Calculator } from './components/Calculator';
+import { TagPanel } from './components/TagPanel';
 
 declare const pdfjsLib: any;
 declare const jspdf: any;
+declare const pako: any;
 
 const ITEMS_STORAGE_KEY = 'pdf-canvas-items';
 const TRANSFORM_STORAGE_KEY = 'pdf-canvas-transform';
 const SAVES_LIST_KEY = 'pdf-canvas-saves-list';
+const BACKGROUND_COLOR_STORAGE_KEY = 'pdf-canvas-background-color';
+
+// This function validates and migrates data loaded from storage to ensure it's
+// compatible with the current version of the application.
+const validateAndMigrateItems = (
+  itemsData: any[] | null,
+  statusSetter: React.Dispatch<React.SetStateAction<{ text: string; type: "success" | "error"; } | null>>
+): CanvasItem[] => {
+    if (!itemsData || !Array.isArray(itemsData)) {
+        return [];
+    }
+
+    const validatedItems = itemsData
+        .map((item: any, index: number): CanvasItem | null => {
+            if (typeof item !== 'object' || item === null || !item.id || !item.type) {
+                console.warn('Discarding invalid item from storage:', item);
+                return null;
+            }
+
+            const migratedItem = { ...item, zIndex: item.zIndex ?? index, visible: item.visible ?? true };
+
+            switch (migratedItem.type) {
+                case 'image':
+                case 'shape':
+                case 'text':
+                    if (typeof migratedItem.x !== 'number' || typeof migratedItem.y !== 'number') {
+                        console.warn('Discarding item with invalid coordinates:', item);
+                        return null;
+                    }
+                    migratedItem.width = migratedItem.width ?? 100;
+                    migratedItem.height = migratedItem.height ?? 100;
+                    break;
+                case 'path':
+                    if (!Array.isArray(migratedItem.points) || migratedItem.points.length === 0) {
+                        console.warn('Discarding invalid path item:', item);
+                        return null;
+                    }
+                    migratedItem.x = migratedItem.x ?? migratedItem.points[0].x;
+                    migratedItem.y = migratedItem.y ?? migratedItem.points[0].y;
+                    break;
+                case 'sticker':
+                    if (typeof migratedItem.x !== 'number' || typeof migratedItem.y !== 'number' || !migratedItem.dataUrl || !migratedItem.stickerType) {
+                        console.warn('Discarding invalid sticker item:', item);
+                        return null;
+                    }
+                    migratedItem.width = migratedItem.width ?? 64;
+                    migratedItem.height = migratedItem.height ?? 64;
+                    break;
+                case 'tag':
+                     if (typeof migratedItem.x !== 'number' || typeof migratedItem.y !== 'number') {
+                        console.warn('Discarding item with invalid coordinates:', item);
+                        return null;
+                    }
+                    migratedItem.title = migratedItem.title ?? `Tag ${index + 1}`;
+                    break;
+                default:
+                    console.warn(`Discarding item with unknown type "${migratedItem.type}":`, item);
+                    return null;
+            }
+            return migratedItem as CanvasItem;
+        })
+        .filter((item): item is CanvasItem => item !== null);
+
+    const discardedCount = itemsData.length - validatedItems.length;
+    // FIX: Corrected typo, was `discardCount`, should be `discardedCount`.
+    if (discardedCount > 0) {
+        // Use a timeout to ensure this message doesn't get immediately overwritten
+        setTimeout(() => {
+            statusSetter({
+                // FIX: Corrected typo, was `discardCount`, should be `discardedCount`.
+                text: `${discardedCount} incompatible item(s) were discarded during load.`,
+                type: 'error'
+            });
+        }, 100);
+    }
+
+    return validatedItems;
+};
+
 
 // Custom hook to manage state history for undo/redo
 const useHistory = <T,>(initialState: T) => {
@@ -72,15 +155,8 @@ const App: React.FC = () => {
     canRedo,
   } = useHistory<CanvasItem[]>([]);
 
-  const [transform, setTransform] = useState<Transform>(() => {
-    try {
-      const savedTransform = localStorage.getItem(TRANSFORM_STORAGE_KEY);
-      return savedTransform ? JSON.parse(savedTransform) : { scale: 1, x: 0, y: 0 };
-    } catch (error) {
-      console.error("Failed to load canvas transform from localStorage:", error);
-      return { scale: 1, x: 0, y: 0 };
-    }
-  });
+  const [transform, setTransform] = useState<Transform>({ scale: 1, x: 0, y: 0 });
+  const [backgroundColor, setBackgroundColor] = useState<string>('#3A6B35'); // Chalkboard green default
 
   const [selectedTool, setSelectedTool] = useState<Tool>('select');
   const [toolOptions, setToolOptions] = useState<ToolOptions>({
@@ -90,19 +166,114 @@ const App: React.FC = () => {
     fontSize: 24,
     isBold: false,
     isItalic: false,
+    stickerType: 'smile',
+    stickerSize: 64,
   });
   const [isLoadingPdf, setIsLoadingPdf] = useState(false);
   const [isSavingPdf, setIsSavingPdf] = useState(false);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   
   // Cloud save/load state
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [shareableLink, setShareableLink] = useState('');
+  const [isGeneratingLink, setIsGeneratingLink] = useState(false);
   const [savesList, setSavesList] = useState<SaveMetadata[]>([]);
   const [saveName, setSaveName] = useState('');
   const [isProcessingCloud, setIsProcessingCloud] = useState<string | null>(null); // Stores ID of item being processed
 
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const autoSaveMessage = useRef<string>('');
+  const autoSaveMessageTimeoutRef = useRef<number | null>(null);
+  const [autoSaveOpacity, setAutoSaveOpacity] = useState(0);
+  const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+  const [isTagPanelVisible, setIsTagPanelVisible] = useState(false);
+  
+  // Presentation mode state
+  const [presentationState, setPresentationState] = useState<{
+    item: ImageItem | null;
+    preTransform: Transform | null;
+    fitHeightTransform: Transform | null;
+    fitWidthTransform: Transform | null;
+    zoomMode: 'fitHeight' | 'fitWidth' | null;
+  }>({ item: null, preTransform: null, fitHeightTransform: null, fitWidthTransform: null, zoomMode: null });
+  const canvasWrapperRef = useRef<HTMLDivElement>(null);
+
+    const handleToolSelect = useCallback((newTool: Tool) => {
+    const isDrawingOrTextTool = ['pen', 'rectangle', 'circle', 'triangle', 'pentagon', 'text'].includes(newTool);
+    if (selectedTool === 'highlighter' && isDrawingOrTextTool) {
+        setToolOptions(prev => ({
+            ...prev,
+            strokeColor: '#000000',
+            fillColor: '#00000033',
+            strokeWidth: 4,
+        }));
+    }
+
+    if (newTool === 'highlighter') {
+        setToolOptions(prev => ({
+            ...prev,
+            strokeColor: '#FBBF24', // Yellow
+            fillColor: '#FBBF2433',
+            strokeWidth: 30,
+        }));
+    }
+
+    setSelectedTool(newTool);
+  }, [selectedTool]);
+  
+  const handleExitPresentation = useCallback(() => {
+    if (presentationState.preTransform) {
+      setTransform(presentationState.preTransform);
+    }
+    setPresentationState({ item: null, preTransform: null, fitHeightTransform: null, fitWidthTransform: null, zoomMode: null });
+  }, [presentationState.preTransform]);
+  
+  useEffect(() => {
+    // This effect runs after the component re-renders due to entering presentation mode.
+    // By this time, the header is hidden, and the canvas wrapper has its final, correct height.
+    if (presentationState.item && !presentationState.fitHeightTransform) {
+      const canvasWrapper = canvasWrapperRef.current;
+      if (!canvasWrapper) return;
+
+      const { clientWidth, clientHeight } = canvasWrapper;
+      const { item } = presentationState;
+
+      const padding = 0; // Padding is not used around the presentation item
+      const effectiveWidth = Math.max(clientWidth - padding * 2, 1);
+      const effectiveHeight = Math.max(clientHeight - padding * 2, 1);
+      
+      const scaleX = effectiveWidth / item.width;
+      const fitWidthTransform = {
+        scale: scaleX,
+        x: (clientWidth / 2) - (item.x + item.width / 2) * scaleX,
+        y: (clientHeight / 2) - (item.y + item.height / 2) * scaleX,
+      };
+
+      const scaleY = effectiveHeight / item.height;
+      const fitHeightTransform = {
+        scale: scaleY,
+        x: (clientWidth / 2) - (item.x + item.width / 2) * scaleY,
+        // The core calculation for vertical centering.
+        y: (clientHeight / 2) - (item.y + item.height / 2) * scaleY,
+      };
+      
+      const isVertical = item.height > item.width;
+      const initialTransform = isVertical ? fitHeightTransform : fitWidthTransform;
+      const initialZoomMode = isVertical ? 'fitHeight' : 'fitWidth';
+
+      // Update the presentation state with the correct transforms
+      setPresentationState(prev => ({ 
+          ...prev, 
+          fitHeightTransform, 
+          fitWidthTransform, 
+          zoomMode: isVertical ? initialZoomMode : null 
+      }));
+      // Apply the initial transform to the canvas
+      setTransform(initialTransform);
+    }
+  }, [presentationState.item, presentationState.fitHeightTransform, setTransform]);
 
   useEffect(() => {
     if (statusMessage) {
@@ -110,126 +281,315 @@ const App: React.FC = () => {
       return () => clearTimeout(timer);
     }
   }, [statusMessage]);
+  
+  const tagItems = items.filter((item): item is TagItem => item.type === 'tag');
 
   useEffect(() => {
+    if (tagItems.length > 0 && !isTagPanelVisible) {
+        setIsTagPanelVisible(true);
+    }
+  }, [tagItems.length, isTagPanelVisible]);
+
+  useEffect(() => {
+    const processSharedUrl = async () => {
+        if (window.location.hash.startsWith('#share=')) {
+            const encodedData = window.location.hash.substring(7); // Remove #share=
+            try {
+                const compressed = atob(encodedData).split('').map(c => c.charCodeAt(0));
+                const decompressed = pako.inflate(new Uint8Array(compressed), { to: 'string' });
+                const { items: sharedItems, transform: sharedTransform } = JSON.parse(decompressed);
+
+                if (window.confirm('You\'ve opened a shared canvas link. Do you want to load it? This will replace your current canvas.')) {
+                    const itemsToLoad = validateAndMigrateItems(sharedItems, setStatusMessage);
+                    resetItemsHistory(itemsToLoad);
+                    setTransform(sharedTransform);
+                    setStatusMessage({ text: 'Shared canvas loaded successfully!', type: 'success' });
+                }
+            } catch (error) {
+                console.error("Failed to decode or decompress shared canvas data:", error);
+                setStatusMessage({ text: 'Failed to load shared canvas.', type: 'error' });
+            } finally {
+                // Clean up the URL
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+        }
+    };
+
     const loadCanvasState = async () => {
         try {
-            const savedItems = await loadData<CanvasItem[]>(ITEMS_STORAGE_KEY);
-            if (savedItems) {
-                const parsed = savedItems.map((item: any, index: number) => ({
-                    ...item,
-                    zIndex: item.zIndex ?? index,
-                    visible: item.visible ?? true,
-                }));
-                resetItemsHistory(parsed);
+            const savedItemsData = await loadData<any[]>(ITEMS_STORAGE_KEY);
+            const itemsToLoad = validateAndMigrateItems(savedItemsData, setStatusMessage);
+            resetItemsHistory(itemsToLoad);
+
+            const savedTransform = await loadData<Transform>(TRANSFORM_STORAGE_KEY);
+            if (savedTransform) {
+                setTransform(savedTransform);
+            }
+            const savedBackgroundColor = await loadData<string>(BACKGROUND_COLOR_STORAGE_KEY);
+            if (savedBackgroundColor) {
+                setBackgroundColor(savedBackgroundColor);
             }
         } catch (error) {
             console.error("Failed to load canvas items from IndexedDB:", error);
         } finally {
             setIsLoadedFromDB(true);
+            await processSharedUrl();
         }
     };
     loadCanvasState();
   }, [resetItemsHistory]);
 
+  // Auto-save every minute
   useEffect(() => {
-    if (!isLoadedFromDB) {
-        return; // Don't save until initial load is complete
-    }
-    
-    saveData(ITEMS_STORAGE_KEY, items).catch(error => {
-        console.error("Failed to save items to IndexedDB:", error);
-        alert("Could not save canvas state. Your browser's storage may be full or there was an error with the database.");
-    });
-  }, [items, isLoadedFromDB]);
+    const intervalId = setInterval(async () => {
+      if (!isLoadedFromDB || items.length === 0) {
+        return;
+      }
+      
+      try {
+        await saveData(ITEMS_STORAGE_KEY, items);
+        await saveData(TRANSFORM_STORAGE_KEY, transform);
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        autoSaveMessage.current = `Auto-saved at ${time}`;
+        setAutoSaveOpacity(1);
 
+        if (autoSaveMessageTimeoutRef.current) {
+            clearTimeout(autoSaveMessageTimeoutRef.current);
+        }
+
+        autoSaveMessageTimeoutRef.current = window.setTimeout(() => {
+            setAutoSaveOpacity(0);
+        }, 3000);
+
+      } catch (error) {
+        console.error("Auto-save failed:", error);
+        autoSaveMessage.current = 'Auto-save failed.';
+        setAutoSaveOpacity(1);
+      }
+    }, 60000); // 60 seconds
+
+    return () => {
+        clearInterval(intervalId);
+        if (autoSaveMessageTimeoutRef.current) {
+            clearTimeout(autoSaveMessageTimeoutRef.current);
+        }
+    };
+  }, [items, transform, isLoadedFromDB]);
+  
   useEffect(() => {
-    localStorage.setItem(TRANSFORM_STORAGE_KEY, JSON.stringify(transform));
-  }, [transform]);
+    if (isLoadedFromDB) {
+      saveData(BACKGROUND_COLOR_STORAGE_KEY, backgroundColor).catch(err => {
+        console.error("Failed to save background color:", err);
+      });
+    }
+  }, [backgroundColor, isLoadedFromDB]);
+
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (presentationState.item) {
+          handleExitPresentation();
+          return;
+        }
         setIsSaveModalOpen(false);
         setIsLoadModalOpen(false);
+        setIsShareModalOpen(false);
+        setIsCalculatorOpen(false);
+        setIsTagPanelVisible(false);
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
-      if (e.key === 'h' || e.key === 'H') {
+      
+      const key = e.key.toLowerCase();
+      
+      const toolMap: { [key: string]: Tool } = {
+        's': 'select',
+        'p': 'pen',
+        'h': 'highlighter',
+        't': 'text',
+        'r': 'rectangle',
+        'c': 'circle',
+      };
+
+      if (toolMap[key]) {
         e.preventDefault();
-        setSelectedTool('hand');
+        handleToolSelect(toolMap[key]);
+      } else if (['1', '2', '3'].includes(key)) {
+        e.preventDefault();
+        let color = '';
+        if (key === '1') color = '#000000'; // Black
+        if (key === '2') color = '#FFFFFF'; // White
+        if (key === '3') color = '#3B82F6'; // Blue
+        
+        if (color) {
+          setToolOptions(prevOptions => ({
+            ...prevOptions,
+            strokeColor: color,
+            fillColor: color + '33',
+          }));
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [handleToolSelect, presentationState.item, handleExitPresentation]);
+
+  const handlePaste = useCallback(async (event: ClipboardEvent) => {
+    const clipboardItems = event.clipboardData?.items;
+    if (!clipboardItems) return;
+
+    // Check if the paste is happening inside a text input to avoid overriding default behavior
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+        return;
+    }
+
+    for (const item of clipboardItems) {
+        if (item.type.startsWith('image/')) {
+            event.preventDefault();
+            const file = item.getAsFile();
+            if (!file) continue;
+
+            try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(reader.result as string);
+                    reader.onerror = reject;
+                    reader.readAsDataURL(file);
+                });
+
+                const { width, height } = await new Promise<{width: number, height: number}>((resolve) => {
+                    const img = new Image();
+                    img.onload = () => resolve({ width: img.width, height: img.height });
+                    img.src = dataUrl;
+                });
+
+                // Calculate position to paste in the center of the current view
+                const viewportCenterX = (window.innerWidth / 2 - transform.x) / transform.scale;
+                const viewportCenterY = (window.innerHeight / 2 - transform.y) / transform.scale;
+
+                const newImageItem: ImageItem = {
+                    id: uuidv4(),
+                    type: 'image',
+                    width,
+                    height,
+                    dataUrl,
+                    x: viewportCenterX - width / 2,
+                    y: viewportCenterY - height / 2,
+                    zIndex: 0, // Will be calculated below
+                    visible: true,
+                };
+                
+                setItems(currentItems => {
+                    const maxZIndex = currentItems.length > 0 ? Math.max(...currentItems.map(i => i.zIndex)) : -1;
+                    return [...currentItems, { ...newImageItem, zIndex: maxZIndex + 1 }];
+                });
+                
+                setStatusMessage({ text: 'Image pasted successfully!', type: 'success' });
+
+            } catch (error) {
+                console.error("Error pasting image:", error);
+                setStatusMessage({ text: 'Failed to paste image.', type: 'error' });
+            }
+            // Handle only the first image found
+            break;
+        }
+    }
+  }, [transform, setItems]);
+
+  useEffect(() => {
+    window.addEventListener('paste', handlePaste);
+    return () => {
+        window.removeEventListener('paste', handlePaste);
+    };
+  }, [handlePaste]);
 
 
-  const handleFileChange = useCallback(async (file: File) => {
-    if (!file) return;
+  const handleFileChange = useCallback(async (files: File[]) => {
+    if (!files || files.length === 0) return;
 
     setIsLoadingPdf(true);
     try {
-      const loadingTask = pdfjsLib.getDocument(URL.createObjectURL(file));
-      const pdf = await loadingTask.promise;
-      // Store page data without position
-      const newPdfPagesData: Omit<ImageItem, 'id' | 'x' | 'y' | 'zIndex' | 'visible'>[] = [];
-      
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale: 1.5 });
-        const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
-        canvas.height = viewport.height;
-        canvas.width = viewport.width;
+      const allNewPagesByFile: Omit<ImageItem, 'id' | 'x' | 'y' | 'zIndex' | 'visible'>[][] = [];
 
-        if (context) {
-          await page.render({ canvasContext: context, viewport: viewport }).promise;
-          const dataUrl = canvas.toDataURL();
-          newPdfPagesData.push({
-            type: 'image',
-            width: viewport.width,
-            height: viewport.height,
-            dataUrl: dataUrl,
-          });
+      for (const file of files) {
+        const pagesForThisFile: Omit<ImageItem, 'id' | 'x' | 'y' | 'zIndex' | 'visible'>[] = [];
+        const loadingTask = pdfjsLib.getDocument(URL.createObjectURL(file));
+        const pdf = await loadingTask.promise;
+        
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const viewport = page.getViewport({ scale: 1.5 });
+          const canvas = document.createElement('canvas');
+          const context = canvas.getContext('2d');
+          canvas.height = viewport.height;
+          canvas.width = viewport.width;
+
+          if (context) {
+            await page.render({ canvasContext: context, viewport: viewport }).promise;
+            const dataUrl = canvas.toDataURL();
+            pagesForThisFile.push({
+              type: 'image',
+              width: viewport.width,
+              height: viewport.height,
+              dataUrl: dataUrl,
+              isPdfPage: true,
+            });
+          }
+        }
+        if (pagesForThisFile.length > 0) {
+            allNewPagesByFile.push(pagesForThisFile);
         }
       }
 
+
       setItems(currentItems => {
-        let startX = 50;
+        const startX = 50;
+        let currentY = 50;
+
         if (currentItems.length > 0) {
-            let maxX = -Infinity;
+            let maxY = -Infinity;
             currentItems.forEach(item => {
-                if (item.type === 'image' || item.type === 'rectangle' || item.type === 'text') {
-                    maxX = Math.max(maxX, item.x + item.width);
-                } else if (item.type === 'path') {
-                   if (item.points.length > 0) {
-                       const pathMaxX = Math.max(...item.points.map(p => p.x));
-                       maxX = Math.max(maxX, pathMaxX);
-                   }
+                let itemBottom = item.y;
+                if (item.type === 'image' || item.type === 'shape' || item.type === 'text' || item.type === 'tag' || item.type === 'sticker') {
+                    itemBottom += (item as any).height || 0;
+                } else if (item.type === 'path' && item.points.length > 0) {
+                   itemBottom = Math.max(...item.points.map(p => p.y));
                 }
+                maxY = Math.max(maxY, itemBottom);
             });
-            // if maxX is still -Infinity (e.g. only empty path items exist), default to 0
-            startX = (maxX === -Infinity ? 0 : maxX) + 50; // Add 50px padding
+            currentY = (maxY === -Infinity ? 50 : maxY) + 50; // Add 50px padding below existing content
         }
 
-        let currentX = startX;
-        const newPdfPages: CanvasItem[] = newPdfPagesData.map(pageData => {
-            const item: ImageItem = {
-                id: uuidv4(),
-                ...pageData,
-                x: currentX,
-                y: 50,
-                zIndex: 0, // Placeholder
-                visible: true,
-            };
-            currentX += pageData.width + 20; // 20px padding between pages of the same PDF
-            return item;
+        const allNewItems: ImageItem[] = [];
+        let rowMaxHeight = 0;
+
+        allNewPagesByFile.forEach((pagesFromFile, fileIndex) => {
+            let currentX = startX;
+            
+            if (fileIndex > 0) {
+                currentY += rowMaxHeight + 50; // Add vertical padding for new file row
+            }
+            rowMaxHeight = 0;
+            
+            pagesFromFile.forEach(pageData => {
+                const item: ImageItem = {
+                    id: uuidv4(),
+                    ...pageData,
+                    x: currentX,
+                    y: currentY,
+                    zIndex: 0, // Placeholder
+                    visible: true,
+                };
+                allNewItems.push(item);
+                currentX += pageData.width + 20; // 20px padding between pages
+                rowMaxHeight = Math.max(rowMaxHeight, pageData.height);
+            });
         });
 
         const currentMaxZIndex = currentItems.length > 0 ? Math.max(...currentItems.map(i => i.zIndex)) : -1;
-        const finalNewItems = newPdfPages.map((item, index) => ({
+        const finalNewItems = allNewItems.map((item, index) => ({
             ...item,
             zIndex: currentMaxZIndex + 1 + index,
         }));
@@ -237,8 +597,8 @@ const App: React.FC = () => {
       });
 
     } catch (error) {
-      console.error("Error loading PDF:", error);
-      alert("Failed to load PDF. Please check the console for details.");
+      console.error("Error loading PDF(s):", error);
+      alert("Failed to load one or more PDFs. Please check the console for details.");
     } finally {
       setIsLoadingPdf(false);
     }
@@ -263,7 +623,7 @@ const App: React.FC = () => {
       visibleItems.forEach(item => {
         minX = Math.min(minX, item.x);
         minY = Math.min(minY, item.y);
-        if (item.type === 'image' || item.type === 'rectangle' || item.type === 'text') {
+        if (item.type === 'image' || item.type === 'shape' || item.type === 'text' || item.type === 'sticker') {
           maxX = Math.max(maxX, item.x + item.width);
           maxY = Math.max(maxY, item.y + item.height);
         } else if (item.type === 'path') {
@@ -271,6 +631,11 @@ const App: React.FC = () => {
             maxX = Math.max(maxX, p.x);
             maxY = Math.max(maxY, p.y);
           });
+        } else if (item.type === 'tag') {
+          // Tags have a visual size, let's account for it
+          const tagSize = 32;
+          maxX = Math.max(maxX, item.x + tagSize / 2);
+          maxY = Math.max(maxY, item.y + tagSize / 2);
         }
       });
       
@@ -287,6 +652,31 @@ const App: React.FC = () => {
         format: [width, height],
       });
       
+      // Pre-process stickers to convert SVG to PNG data URLs for jsPDF compatibility
+      const stickerPngPromises = visibleItems
+        .filter((item): item is StickerItem => item.type === 'sticker')
+        .map(item => new Promise<{ id: string, pngDataUrl: string | null }>(resolve => {
+            const img = new Image();
+            img.onload = () => {
+                const canvas = document.createElement('canvas');
+                // Use item dimensions for accurate sizing
+                canvas.width = item.width * 2; // Render at 2x for better quality
+                canvas.height = item.height * 2;
+                const ctx = canvas.getContext('2d');
+                if (ctx) {
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    resolve({ id: item.id, pngDataUrl: canvas.toDataURL('image/png') });
+                } else {
+                    resolve({ id: item.id, pngDataUrl: null });
+                }
+            };
+            img.onerror = () => resolve({ id: item.id, pngDataUrl: null });
+            img.src = item.dataUrl;
+        }));
+
+      const stickerPngResults = await Promise.all(stickerPngPromises);
+      const stickerPngMap = new Map(stickerPngResults.map(s => [s.id, s.pngDataUrl]));
+
       const sortedItems = [...visibleItems].sort((a,b) => a.zIndex - b.zIndex);
 
       for (const item of sortedItems) {
@@ -297,14 +687,58 @@ const App: React.FC = () => {
           case 'image':
             doc.addImage(item.dataUrl, 'PNG', x, y, item.width, item.height);
             break;
-          case 'rectangle':
+          case 'sticker':
+            const pngDataUrl = stickerPngMap.get(item.id);
+            if (pngDataUrl) {
+                doc.addImage(pngDataUrl, 'PNG', x, y, item.width, item.height);
+            }
+            break;
+          case 'tag':
+            // Tags are not saved to the PDF output
+            break;
+          case 'shape':
             doc.setDrawColor(item.strokeColor);
-            doc.setFillColor(item.fillColor.slice(0, 7));
+            doc.setFillColor(item.fillColor.slice(0, 7)); // remove alpha for jspdf
             doc.setLineWidth(item.strokeWidth);
             const alpha = parseInt(item.fillColor.slice(7), 16) / 255;
-            doc.setGState(new doc.GState({opacity: alpha, 'stroke-opacity': 1.0}));
-            doc.rect(x, y, item.width, item.height, 'FD');
-            doc.setGState(new doc.GState({opacity: 1.0}));
+            doc.setGState(new doc.GState({ opacity: alpha, 'stroke-opacity': 1.0 }));
+
+            const shapeX = x, shapeY = y, shapeW = item.width, shapeH = item.height;
+
+            switch (item.shape) {
+                case 'rectangle':
+                    doc.rect(shapeX, shapeY, shapeW, shapeH, 'FD');
+                    break;
+                case 'circle':
+                    doc.ellipse(shapeX + shapeW / 2, shapeY + shapeH / 2, shapeW / 2, shapeH / 2, 'FD');
+                    break;
+                case 'triangle': {
+                    const points = [
+                        [shapeX + shapeW / 2, shapeY],
+                        [shapeX + shapeW, shapeY + shapeH],
+                        [shapeX, shapeY + shapeH]
+                    ];
+                    doc.lines(points, 0, 0, [1, 1], 'FD', true);
+                    break;
+                }
+                case 'pentagon': {
+                    const points = [];
+                    const centerX = shapeX + shapeW / 2;
+                    const centerY = shapeY + shapeH / 2;
+                    const radiusX = shapeW / 2;
+                    const radiusY = shapeH / 2;
+                    const rotation = -Math.PI / 2; // Start from top point
+                    for (let i = 0; i < 5; i++) {
+                        points.push([
+                            centerX + radiusX * Math.cos(rotation + i * 2 * Math.PI / 5),
+                            centerY + radiusY * Math.sin(rotation + i * 2 * Math.PI / 5)
+                        ]);
+                    }
+                    doc.lines(points, 0, 0, [1, 1], 'FD', true);
+                    break;
+                }
+            }
+            doc.setGState(new doc.GState({ opacity: 1.0 }));
             break;
           case 'path':
             doc.setDrawColor(item.strokeColor);
@@ -351,13 +785,23 @@ const App: React.FC = () => {
     }
   };
 
+  const handleNewCanvas = () => {
+    if (window.confirm('Are you sure you want to create a new canvas? This will clear the current canvas and cannot be undone.')) {
+      resetItemsHistory([]);
+      setTransform({ scale: 1, x: 0, y: 0 });
+      setSelectedItemIds([]);
+      deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
+      deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
+    }
+  };
+
   const handleClearCanvas = () => {
     if (window.confirm('Are you sure you want to clear the entire canvas? This action cannot be undone.')) {
       resetItemsHistory([]);
       setTransform({ scale: 1, x: 0, y: 0 });
-      setSelectedItemId(null);
+      setSelectedItemIds([]);
       deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
-      localStorage.removeItem(TRANSFORM_STORAGE_KEY);
+      deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
     }
   };
 
@@ -370,6 +814,44 @@ const App: React.FC = () => {
   const handleOpenSaveModal = () => {
     setSaveName('');
     setIsSaveModalOpen(true);
+  };
+  
+  const handleOpenShareModal = () => {
+    setShareableLink('');
+    setIsShareModalOpen(true);
+  };
+
+  const handleGenerateShareLink = () => {
+    setIsGeneratingLink(true);
+    // Use a timeout to allow the UI to update to the "generating" state
+    setTimeout(() => {
+        try {
+            const dataToShare = { items, transform };
+            const jsonString = JSON.stringify(dataToShare);
+            const compressed = pako.deflate(jsonString);
+            
+            // Convert Uint8Array to binary string for btoa
+            let binaryString = '';
+            for (let i = 0; i < compressed.length; i++) {
+                binaryString += String.fromCharCode(compressed[i]);
+            }
+            const encoded = btoa(binaryString);
+
+            const url = new URL(window.location.href);
+            url.hash = `share=${encoded}`;
+            
+            if(url.href.length > 8000) { // Conservative URL length limit
+                 setShareableLink('ERROR: Canvas is too large to share via link.');
+            } else {
+                 setShareableLink(url.href);
+            }
+        } catch (error) {
+            console.error("Failed to generate share link:", error);
+            setShareableLink('ERROR: Could not generate share link.');
+        } finally {
+            setIsGeneratingLink(false);
+        }
+    }, 50);
   };
 
   const handleOpenLoadModal = async () => {
@@ -424,19 +906,17 @@ const App: React.FC = () => {
         setIsProcessingCloud(id);
         setStatusMessage(null);
         try {
-            const savedItems = await loadData<CanvasItem[]>(`save-items-${id}`);
+            const savedItemsData = await loadData<any[]>(`save-items-${id}`);
+            const itemsToLoad = validateAndMigrateItems(savedItemsData, setStatusMessage);
+            resetItemsHistory(itemsToLoad);
+
             const savedTransform = await loadData<Transform>(`save-transform-${id}`);
-            
-            if (savedItems) {
-                resetItemsHistory(savedItems);
-            } else {
-                resetItemsHistory([]);
-            }
             if (savedTransform) {
                 setTransform(savedTransform);
             } else {
                 setTransform({ scale: 1, x: 0, y: 0 });
             }
+
             setStatusMessage({ text: 'Loaded successfully!', type: 'success' });
             setIsLoadModalOpen(false);
         } catch (error) {
@@ -473,96 +953,277 @@ const App: React.FC = () => {
         }
     }
   };
+  
+  const handleEnterPresentation = useCallback((item: ImageItem) => {
+    // Just set the state to trigger presentation mode.
+    // The actual transform calculation will happen in a useEffect.
+    setPresentationState({
+      item,
+      preTransform: transform,
+      fitHeightTransform: null, // Nullify to indicate recalculation is needed
+      fitWidthTransform: null,
+      zoomMode: null,
+    });
+  }, [transform]);
+
+  const handleTogglePresentationZoom = useCallback(() => {
+    setPresentationState(prev => {
+        if (!prev.item || !prev.zoomMode || !prev.fitHeightTransform || !prev.fitWidthTransform) return prev;
+        
+        const newZoomMode = prev.zoomMode === 'fitHeight' ? 'fitWidth' : 'fitHeight';
+        const newTransform = newZoomMode === 'fitHeight' ? prev.fitHeightTransform : prev.fitWidthTransform;
+        
+        setTransform(newTransform);
+        
+        return { ...prev, zoomMode: newZoomMode };
+    });
+  }, []);
+
+  const handlePresentNavigate = useCallback((direction: 'next' | 'prev') => {
+    if (!presentationState.item) return;
+
+    const pdfPages = items
+      .filter((item): item is ImageItem => item.type === 'image' && !!item.isPdfPage)
+      .sort((a, b) => a.x - b.x);
+
+    const currentIndex = pdfPages.findIndex(p => p.id === presentationState.item?.id);
+    if (currentIndex === -1) return;
+
+    const nextIndex = direction === 'next' ? currentIndex + 1 : currentIndex - 1;
+
+    if (nextIndex >= 0 && nextIndex < pdfPages.length) {
+      handleEnterPresentation(pdfPages[nextIndex]);
+    }
+  }, [items, presentationState.item, handleEnterPresentation]);
+  
+    const handleTagNavigation = (tag: TagItem) => {
+        const canvasWrapper = canvasWrapperRef.current;
+        if (!canvasWrapper) return;
+
+        const { clientWidth, clientHeight } = canvasWrapper;
+        const newScale = 1; // Or any other desired zoom level
+
+        const newX = (clientWidth / 2) - tag.x * newScale;
+        const newY = (clientHeight / 2) - tag.y * newScale;
+
+        setTransform({ scale: newScale, x: newX, y: newY });
+        setIsTagPanelVisible(false); // Close list after navigating
+    };
+
+    const handleUpdateTagTitle = (id: string, newTitle: string) => {
+        setItems(currentItems =>
+            currentItems.map(item => {
+                if (item.id === id && item.type === 'tag') {
+                    return { ...item, title: newTitle };
+                }
+                return item;
+            })
+        );
+    };
+
+  const pdfPagesForNav = presentationState.item ? items
+      .filter((item): item is ImageItem => item.type === 'image' && !!item.isPdfPage)
+      .sort((a, b) => a.x - b.x) : [];
+  
+  const currentPdfIndex = presentationState.item ? pdfPagesForNav.findIndex(p => p.id === presentationState.item?.id) : -1;
+  const hasPrevPdf = currentPdfIndex > 0;
+  const hasNextPdf = currentPdfIndex !== -1 && currentPdfIndex < pdfPagesForNav.length - 1;
+  
+  const getCurrentFitTransform = useCallback(() => {
+      if (!presentationState.item) return null;
+      if (presentationState.zoomMode === 'fitHeight') return presentationState.fitHeightTransform;
+      if (presentationState.zoomMode === 'fitWidth') return presentationState.fitWidthTransform;
+      
+      if (presentationState.fitHeightTransform && presentationState.fitWidthTransform) {
+        return presentationState.fitHeightTransform.scale < presentationState.fitWidthTransform.scale
+            ? presentationState.fitHeightTransform
+            : presentationState.fitWidthTransform;
+      }
+      return null;
+  }, [presentationState]);
+  
+  const currentFitTransform = getCurrentFitTransform();
+  const isZoomedInPresentation = !!currentFitTransform && JSON.stringify(transform) !== JSON.stringify(currentFitTransform);
 
 
   return (
     <div className="w-screen h-screen flex flex-col font-sans overflow-hidden">
-      <header className="flex items-center justify-between p-2 bg-white shadow-md z-20">
-        <div className="flex items-center space-x-2">
-            <h1 className="text-xl font-bold text-gray-800">PDF Canvas Annotator</h1>
-            <div className="w-px h-6 bg-gray-300"></div>
-             <button
-                onClick={undo}
-                disabled={!canUndo}
-                title="Undo (Ctrl+Z)"
-                className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-             >
-                <Icon name="undo" className="w-5 h-5"/>
-             </button>
-             <button
-                onClick={redo}
-                disabled={!canRedo}
-                title="Redo (Ctrl+Y)"
-                className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-             >
-                <Icon name="redo" className="w-5 h-5"/>
-             </button>
-        </div>
-        <div className="flex items-center space-x-2">
-            {statusMessage && (
-              <div className={`text-sm px-3 py-1 rounded-md transition-opacity duration-300 ${statusMessage.type === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                {statusMessage.text}
+      {!presentationState.item && (
+        <header className="flex items-center justify-between p-2 bg-white shadow-md z-20">
+          <div className="flex items-center space-x-2">
+              <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+              <div
+                  className="text-xs text-gray-500 hover:text-gray-800 cursor-pointer transition-colors"
+                  title="kang@tcreator.kr"
+                  onClick={() => {
+                      navigator.clipboard.writeText('kang@tcreator.kr');
+                      setStatusMessage({ text: 'Email copied to clipboard!', type: 'success' });
+                  }}
+              >
+                  by @teacher.kang
               </div>
-            )}
-           <button
-            onClick={handleClearCanvas}
-            title="Clear Canvas"
-            disabled={items.length === 0}
-            className="flex items-center space-x-2 px-4 py-2 bg-red-500 text-white rounded-lg shadow-md hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-          >
-            <Icon name="trash" />
-            <span>Clear</span>
-          </button>
-          <div className="w-px h-6 bg-gray-300"></div>
+              <div className="w-px h-6 bg-gray-300"></div>
+               <button
+                  onClick={undo}
+                  disabled={!canUndo}
+                  title="Undo (Ctrl+Z)"
+                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
+               >
+                  <Icon name="undo" className="w-5 h-5"/>
+               </button>
+               <button
+                  onClick={redo}
+                  disabled={!canRedo}
+                  title="Redo (Ctrl+Y)"
+                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
+               >
+                  <Icon name="redo" className="w-5 h-5"/>
+               </button>
+               <button
+                  onClick={handleNewCanvas}
+                  disabled={items.length === 0}
+                  title="New Canvas"
+                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
+               >
+                  <Icon name="new-canvas" className="w-5 h-5"/>
+               </button>
+               <button
+                    onClick={() => setIsTagPanelVisible(prev => !prev)}
+                    disabled={tagItems.length === 0}
+                    title="Toggle Tags Panel"
+                    className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
+                 >
+                    <Icon name="tag" className="w-5 h-5"/>
+                 </button>
+          </div>
+          <div className="flex items-center space-x-2">
+              <div className="text-sm text-gray-500 transition-opacity duration-500" style={{ opacity: autoSaveOpacity }}>
+                {autoSaveMessage.current}
+              </div>
+              {statusMessage && (
+                <div className={`text-sm px-3 py-1 rounded-md transition-opacity duration-300 ${statusMessage.type === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                  {statusMessage.text}
+                </div>
+              )}
             <button
-                onClick={handleOpenSaveModal}
-                disabled={!!isProcessingCloud}
-                className="flex items-center space-x-2 px-4 py-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors"
-                title="Save to Cloud"
+                onClick={() => setIsCalculatorOpen(prev => !prev)}
+                title="Calculator"
+                className={`p-2 rounded-lg shadow-md transition-colors ${isCalculatorOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}
+             >
+                <Icon name="calculator" />
+             </button>
+             <button
+              onClick={handleClearCanvas}
+              title="Clear Canvas"
+              disabled={items.length === 0}
+              className="p-2 bg-red-500 text-white rounded-lg shadow-md hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
             >
-                <Icon name="cloud-upload" />
-                <span>Save</span>
+              <Icon name="trash" />
             </button>
+            <div className="w-px h-6 bg-gray-300"></div>
+              <button
+                  onClick={handleOpenSaveModal}
+                  disabled={!!isProcessingCloud}
+                  className="p-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors"
+                  title="Save to Cloud"
+              >
+                  <Icon name="cloud-upload" />
+              </button>
+              <button
+                  onClick={handleOpenLoadModal}
+                  disabled={!!isProcessingCloud}
+                  className="p-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors"
+                  title="Load from Cloud"
+              >
+                  <Icon name="cloud-download" />
+              </button>
+              <button
+                  onClick={handleOpenShareModal}
+                  disabled={items.length === 0}
+                  className="p-2 bg-purple-600 text-white rounded-lg shadow-md hover:bg-purple-700 disabled:bg-purple-300 disabled:cursor-not-allowed transition-colors"
+                  title="Share Canvas"
+              >
+                  <Icon name="share" />
+              </button>
+            <div className="w-px h-6 bg-gray-300"></div>
             <button
-                onClick={handleOpenLoadModal}
-                disabled={!!isProcessingCloud}
-                className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors"
-                title="Load from Cloud"
+              onClick={handleSavePdf}
+              disabled={isSavingPdf || items.length === 0}
+              title="Save as PDF"
+              className={`flex items-center justify-center ${isSavingPdf ? 'px-4 py-2' : 'p-2'} bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors`}
             >
-                <Icon name="cloud-download" />
-                <span>Load</span>
+              {isSavingPdf ? (
+                <>
+                  <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                  </svg>
+                  <span>Saving...</span>
+                </>
+              ) : (
+                  <Icon name="save" />
+              )}
             </button>
-          <div className="w-px h-6 bg-gray-300"></div>
-          <button
-            onClick={handleSavePdf}
-            disabled={isSavingPdf || items.length === 0}
-            className="flex items-center space-x-2 px-4 py-2 bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-          >
-            {isSavingPdf ? (
-              <>
-                <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                <span>Saving...</span>
-              </>
-            ) : (
-              <>
-                <Icon name="save" />
-                <span>Save PDF</span>
-              </>
+            <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
+          </div>
+        </header>
+      )}
+      <div className="relative flex-grow overflow-hidden" ref={canvasWrapperRef}>
+          {!presentationState.item ? (
+            <>
+            <Toolbar
+              selectedTool={selectedTool}
+              setSelectedTool={handleToolSelect}
+              toolOptions={toolOptions}
+              setToolOptions={setToolOptions}
+            />
+            {isTagPanelVisible && tagItems.length > 0 && (
+                <TagPanel
+                    tags={tagItems}
+                    onNavigate={handleTagNavigation}
+                    onUpdateTitle={handleUpdateTagTitle}
+                    onClose={() => setIsTagPanelVisible(false)}
+                />
             )}
-          </button>
-          <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} />
-        </div>
-      </header>
-      <div className="relative flex-grow overflow-hidden">
-          <Toolbar
-            selectedTool={selectedTool}
-            setSelectedTool={setSelectedTool}
-            toolOptions={toolOptions}
-            setToolOptions={setToolOptions}
-          />
+            </>
+          ) : (
+            <>
+              <PresentationToolbar
+                selectedTool={selectedTool}
+                setSelectedTool={handleToolSelect}
+                toolOptions={toolOptions}
+                setToolOptions={setToolOptions}
+                onExit={handleExitPresentation}
+                onToggleZoom={handleTogglePresentationZoom}
+                zoomMode={presentationState.zoomMode}
+              />
+               <button
+                  onClick={() => handlePresentNavigate('prev')}
+                  disabled={!hasPrevPdf}
+                  className="fixed left-4 top-1/2 -translate-y-1/2 z-30 p-2 bg-black bg-opacity-30 text-white rounded-full hover:bg-opacity-50 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity"
+                  title="Previous Page"
+               >
+                  <Icon name="arrow-left-circle" className="w-8 h-8"/>
+               </button>
+               <button
+                  onClick={() => handlePresentNavigate('next')}
+                  disabled={!hasNextPdf}
+                  className="fixed right-4 top-1/2 -translate-y-1/2 z-30 p-2 bg-black bg-opacity-30 text-white rounded-full hover:bg-opacity-50 disabled:opacity-20 disabled:cursor-not-allowed transition-opacity"
+                  title="Next Page"
+               >
+                  <Icon name="arrow-right-circle" className="w-8 h-8"/>
+               </button>
+               {isZoomedInPresentation && (
+                   <button
+                        onClick={() => setTransform(currentFitTransform!)}
+                        className="fixed top-4 right-4 z-30 p-2 bg-white rounded-lg shadow-lg hover:bg-gray-100 text-gray-700 transition-transform transform hover:scale-105"
+                        title="Fit to Screen"
+                   >
+                       <Icon name="fit-to-screen" className="w-6 h-6"/>
+                   </button>
+               )}
+            </>
+          )}
           <Canvas
             items={items}
             setItems={setItems}
@@ -570,10 +1231,15 @@ const App: React.FC = () => {
             toolOptions={toolOptions}
             transform={transform}
             setTransform={setTransform}
-            selectedItemId={selectedItemId}
-            setSelectedItemId={setSelectedItemId}
+            selectedItemIds={selectedItemIds}
+            setSelectedItemIds={setSelectedItemIds}
             undo={undo}
             redo={redo}
+            backgroundColor={backgroundColor}
+            setBackgroundColor={setBackgroundColor}
+            onEnterPresentation={handleEnterPresentation}
+            isPresentationMode={!!presentationState.item}
+            presentationFitTransform={currentFitTransform}
           />
       </div>
 
@@ -652,7 +1318,7 @@ const App: React.FC = () => {
                                             disabled={!!isProcessingCloud}
                                             className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-xs font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:bg-gray-200"
                                         >
-                                          {isProcessingCloud === save.id ? '...' : <Icon name="trash" className="h-4 w-4"/>}
+                                          {isProcessingCloud === save.id ? '...' : <Icon name="trash" />}
                                         </button>
                                     </div>
                                 </li>
@@ -664,6 +1330,62 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {/* Share Modal */}
+      {isShareModalOpen && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-lg">
+                <div className="flex justify-between items-center mb-4">
+                    <h3 className="text-lg font-medium leading-6 text-gray-900">Share Canvas</h3>
+                     <button onClick={() => setIsShareModalOpen(false)} className="text-gray-400 hover:text-gray-600">
+                        <span className="sr-only">Close</span>
+                        <svg className="h-6 w-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
+                    </button>
+                </div>
+                <div>
+                    {isGeneratingLink ? (
+                        <div className="flex items-center justify-center p-4">
+                            <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                            <span>Generating link...</span>
+                        </div>
+                    ) : shareableLink ? (
+                        <div>
+                            <label htmlFor="share-url" className="block text-sm font-medium text-gray-700">Your unique share link:</label>
+                            <div className="mt-1 flex rounded-md shadow-sm">
+                                <input
+                                    type="text"
+                                    id="share-url"
+                                    value={shareableLink}
+                                    readOnly
+                                    className="block w-full flex-1 rounded-none rounded-l-md border-gray-300 px-3 py-2 bg-gray-50 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+                                    onFocus={(e) => e.target.select()}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        navigator.clipboard.writeText(shareableLink);
+                                        setStatusMessage({ text: 'Link copied to clipboard!', type: 'success' });
+                                    }}
+                                    className="relative -ml-px inline-flex items-center space-x-2 rounded-r-md border border-gray-300 bg-gray-50 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                >
+                                    <Icon name="copy" />
+                                </button>
+                            </div>
+                            {shareableLink.startsWith('ERROR:') && <p className="mt-2 text-sm text-red-600">{shareableLink}</p>}
+                        </div>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={handleGenerateShareLink}
+                            className="inline-flex w-full justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 sm:text-sm"
+                        >
+                            Generate Link
+                        </button>
+                    )}
+                </div>
+            </div>
+        </div>
+      )}
+      {isCalculatorOpen && <Calculator onClose={() => setIsCalculatorOpen(false)} />}
     </div>
   );
 };
