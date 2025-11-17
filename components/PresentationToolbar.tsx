@@ -1,3 +1,4 @@
+
 import React, { useState } from 'react';
 import { Tool, ToolOptions, ShapeType, StickerType } from '../types';
 import { Icon } from './Icon';
@@ -195,7 +196,7 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
   );
 
   return (
-    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center">
+    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center w-full max-w-[95vw] md:max-w-none px-2 md:px-0">
       {/* Sub-Toolbar Area */}
       {activeSubToolbar && (
         <div className="mb-2 bg-white rounded-lg shadow-xl p-2 flex items-center space-x-2 border border-gray-200 animate-fade-in-up">
@@ -227,86 +228,88 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
       )}
 
       {/* Main Toolbar */}
-      <div className="bg-white rounded-lg shadow-xl p-2 flex items-center space-x-2 border border-gray-200">
-        <ToolButton
-            icon="select"
-            label="Select & Move (S)"
-            isActive={selectedTool === 'select'}
-            onClick={() => handleMainToolClick('select', 'simple')}
-        />
-        <ToolButton
-            icon="hand"
-            label="Pan (Spacebar)"
-            isActive={selectedTool === 'hand'}
-            onClick={() => handleMainToolClick('hand', 'simple')}
-        />
-        <div className="w-px h-8 bg-gray-200"></div>
-        <ToolButton
-            icon="pen"
-            label="Pen (P)"
-            isActive={selectedTool === 'pen'}
-            onClick={() => handleMainToolClick('pen', 'drawing')}
-        />
-        <ToolButton
-            icon="highlighter"
-            label="Highlighter (H)"
-            isActive={selectedTool === 'highlighter'}
-            onClick={() => handleMainToolClick('highlighter', 'drawing')}
-        />
-        <ToolButton
-          icon="text"
-          label="Text (T)"
-          isActive={selectedTool === 'text'}
-          onClick={() => handleMainToolClick('text', 'text')}
-        />
-        <ToolButton
-            icon="circle"
-            label="Shapes"
-            isActive={['rectangle', 'circle', 'triangle', 'pentagon'].includes(selectedTool)}
-            onClick={() => handleMainToolClick(selectedShape, 'shape')}
-        />
-        <ToolButton
-          icon="sticker"
-          label="Sticker"
-          isActive={selectedTool === 'sticker'}
-          onClick={() => handleMainToolClick('sticker', 'sticker')}
-        />
-        <ToolButton
-          icon="tag"
-          label="Tag"
-          isActive={selectedTool === 'tag'}
-          onClick={() => handleMainToolClick('tag', 'simple')}
-        />
-        <ToolButton
-            icon="eraser"
-            label="Eraser"
-            isActive={selectedTool === 'eraser'}
-            onClick={() => handleMainToolClick('eraser', 'simple')}
-        />
+      <div className="bg-white rounded-lg shadow-xl p-2 flex justify-center items-center space-x-2 border border-gray-200 w-full md:w-auto">
+        <div className="flex items-center space-x-2 overflow-x-auto whitespace-nowrap pb-1 -mb-1">
+            <ToolButton
+                icon="select"
+                label="Select & Move (S)"
+                isActive={selectedTool === 'select'}
+                onClick={() => handleMainToolClick('select', 'simple')}
+            />
+            <ToolButton
+                icon="hand"
+                label="Pan (Spacebar)"
+                isActive={selectedTool === 'hand'}
+                onClick={() => handleMainToolClick('hand', 'simple')}
+            />
+            <div className="w-px h-8 bg-gray-200"></div>
+            <ToolButton
+                icon="pen"
+                label="Pen (P)"
+                isActive={selectedTool === 'pen'}
+                onClick={() => handleMainToolClick('pen', 'drawing')}
+            />
+            <ToolButton
+                icon="highlighter"
+                label="Highlighter (H)"
+                isActive={selectedTool === 'highlighter'}
+                onClick={() => handleMainToolClick('highlighter', 'drawing')}
+            />
+            <ToolButton
+              icon="text"
+              label="Text (T)"
+              isActive={selectedTool === 'text'}
+              onClick={() => handleMainToolClick('text', 'text')}
+            />
+            <ToolButton
+                icon="circle"
+                label="Shapes"
+                isActive={['rectangle', 'circle', 'triangle', 'pentagon'].includes(selectedTool)}
+                onClick={() => handleMainToolClick(selectedShape, 'shape')}
+            />
+            <ToolButton
+              icon="sticker"
+              label="Sticker"
+              isActive={selectedTool === 'sticker'}
+              onClick={() => handleMainToolClick('sticker', 'sticker')}
+            />
+            <ToolButton
+              icon="tag"
+              label="Tag"
+              isActive={selectedTool === 'tag'}
+              onClick={() => handleMainToolClick('tag', 'simple')}
+            />
+            <ToolButton
+                icon="eraser"
+                label="Eraser"
+                isActive={selectedTool === 'eraser'}
+                onClick={() => handleMainToolClick('eraser', 'simple')}
+            />
 
-        <div className="w-px h-8 bg-gray-200"></div>
+            <div className="w-px h-8 bg-gray-200"></div>
 
-        {zoomMode && (
-            <>
-                {zoomMode === 'fitHeight' ? (
-                    <ToolButton
-                        icon="arrows-right-left"
-                        label="Fit to Width"
-                        isActive={false}
-                        onClick={onToggleZoom}
-                    />
-                ) : (
-                    <ToolButton
-                        icon="arrows-up-down"
-                        label="Fit to Height"
-                        isActive={false}
-                        onClick={onToggleZoom}
-                    />
-                )}
-                <div className="w-px h-8 bg-gray-200"></div>
-            </>
-        )}
-        <ExitButton onClick={onExit} />
+            {zoomMode && (
+                <>
+                    {zoomMode === 'fitHeight' ? (
+                        <ToolButton
+                            icon="arrows-right-left"
+                            label="Fit to Width"
+                            isActive={false}
+                            onClick={onToggleZoom}
+                        />
+                    ) : (
+                        <ToolButton
+                            icon="arrows-up-down"
+                            label="Fit to Height"
+                            isActive={false}
+                            onClick={onToggleZoom}
+                        />
+                    )}
+                    <div className="w-px h-8 bg-gray-200"></div>
+                </>
+            )}
+            <ExitButton onClick={onExit} />
+        </div>
       </div>
        <style>{`
         @keyframes fade-in-up {
@@ -322,6 +325,9 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
         .animate-fade-in-up {
             animation: fade-in-up 0.2s ease-out;
         }
+        .overflow-x-auto::-webkit-scrollbar { height: 4px; }
+        .overflow-x-auto::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 4px; }
+        .overflow-x-auto::-webkit-scrollbar-track { background-color: transparent; }
        `}</style>
     </div>
   );

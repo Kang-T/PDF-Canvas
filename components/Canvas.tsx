@@ -16,6 +16,7 @@ interface CanvasProps {
   redo: () => void;
   backgroundColor: string;
   setBackgroundColor: (color: string) => void;
+  backgroundColors: { name: string; color: string; }[];
   onEnterPresentation: (item: ImageItem) => void;
   isPresentationMode: boolean;
   presentationFitTransform: Transform | null;
@@ -91,7 +92,7 @@ const lineSegmentIntersectsAABB = (p1: {x: number, y: number}, p2: {x: number, y
     return false;
 };
 
-export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, toolOptions, transform, setTransform, selectedItemIds, setSelectedItemIds, undo, redo, backgroundColor, setBackgroundColor, onEnterPresentation, isPresentationMode, presentationFitTransform }) => {
+export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, toolOptions, transform, setTransform, selectedItemIds, setSelectedItemIds, undo, redo, backgroundColor, setBackgroundColor, backgroundColors, onEnterPresentation, isPresentationMode, presentationFitTransform }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const tagIconImageRef = useRef<HTMLImageElement | null>(null);
@@ -976,8 +977,12 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     if (selectedTool !== 'select') return;
     const { x, y } = getTransformedMousePos(e);
     const item = getItemAtPos(x, y);
-    if (item && item.type === 'text') {
-        setEditingText({ item, isNew: false });
+    if (item) {
+        if (item.type === 'text') {
+            setEditingText({ item, isNew: false });
+        } else if (item.type === 'image' && item.isPdfPage) {
+            onEnterPresentation(item);
+        }
     }
   };
 
@@ -1017,7 +1022,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     const ctx = getCanvasContext();
     if (ctx && editingText.item) {
         const { width } = measureMultilineText(ctx, { ...editingText.item, text: textarea.value });
-        textarea.style.width = `${Math.max(20, width + 5)}px`;
+        textarea.style.width = `${(width + 5) * transform.scale}px`;
     }
   };
   
@@ -1044,6 +1049,23 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   const handleZoomIn = () => zoomAtPoint(1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
   const handleZoomOut = () => zoomAtPoint(1 / 1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
   const handleResetZoom = () => setTransform({ scale: 1, x: 0, y: 0 });
+
+  const handleBackgroundColorCycle = () => {
+    const currentIndex = backgroundColors.findIndex(bg => bg.color === backgroundColor);
+    if (currentIndex === -1) { // Fallback if current color not found
+        setBackgroundColor(backgroundColors[0]?.color || '#F3F4F6');
+        return;
+    }
+    const nextIndex = (currentIndex + 1) % backgroundColors.length;
+    setBackgroundColor(backgroundColors[nextIndex].color);
+  };
+  
+  const currentBgIndex = backgroundColors.findIndex(bg => bg.color === backgroundColor);
+  const nextBgInfo = backgroundColors.length > 0 && currentBgIndex !== -1
+    ? backgroundColors[(currentBgIndex + 1) % backgroundColors.length] 
+    : { name: 'N/A' };
+  const backgroundButtonTitle = `Change Background (Next: ${nextBgInfo.name})`;
+
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1126,12 +1148,6 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
 
   useEffect(drawAll, [drawAll, imagesLoaded]);
 
-  const backgroundColors = [
-      { name: 'Chalkboard', color: '#3A6B35' },
-      { name: 'Off-white', color: '#F3F4F6' },
-      { name: 'Black', color: '#000000' },
-  ];
-
   const handleTouchStart = (e: React.TouchEvent) => {
     e.preventDefault();
     if (e.touches.length === 2) {
@@ -1195,97 +1211,77 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         onMouseMove={handlePointerMove}
         onMouseUp={handlePointerUp}
         onMouseLeave={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
-        onDoubleClick={handleDoubleClick}
-        className="touch-none w-full h-full"
-        style={{ backgroundColor }}
+        style={{ backgroundColor, touchAction: 'none' }}
+        className="w-full h-full"
       />
+
       {editingText.item && (
-          <textarea
-            ref={textInputRef}
-            onBlur={handleTextInputBlur}
-            onInput={handleTextInputChange}
-            onKeyDown={(e) => { if (e.key === 'Escape') e.currentTarget.blur(); }}
-            defaultValue={editingText.item.text}
-            placeholder="Type here..."
-            style={{
-                position: 'absolute',
-                left: `${editingText.item.x * transform.scale + transform.x}px`,
-                top: `${editingText.item.y * transform.scale + transform.y}px`,
-                transform: `scale(${transform.scale})`,
-                transformOrigin: 'top left',
-                fontSize: `${editingText.item.fontSize}px`,
-                fontFamily: editingText.item.fontFamily,
-                fontWeight: editingText.item.isBold ? 'bold' : 'normal',
-                fontStyle: editingText.item.isItalic ? 'italic' : 'normal',
-                color: editingText.item.color,
-                border: '1px dashed #3B82F6',
-                background: 'rgba(255, 255, 255, 0.9)',
-                padding: '2px',
-                margin: '0',
-                resize: 'none',
-                overflow: 'hidden',
-                whiteSpace: 'pre',
-                lineHeight: 1.2,
-                minWidth: '20px',
-                outline: 'none',
-            }}
-          />
+        <textarea
+          ref={textInputRef}
+          onBlur={handleTextInputBlur}
+          onChange={handleTextInputChange}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              handleTextInputBlur();
+            }
+          }}
+          style={{
+            position: 'absolute',
+            left: `${editingText.item.x * transform.scale + transform.x}px`,
+            top: `${editingText.item.y * transform.scale + transform.y}px`,
+            fontSize: `${editingText.item.fontSize * transform.scale}px`,
+            lineHeight: 1.2,
+            fontFamily: editingText.item.fontFamily,
+            color: editingText.item.color,
+            fontWeight: editingText.item.isBold ? 'bold' : 'normal',
+            fontStyle: editingText.item.isItalic ? 'italic' : 'normal',
+            border: '1px dashed #3B82F6',
+            outline: 'none',
+            padding: '2px',
+            margin: '0',
+            background: 'rgba(255, 255, 255, 0.8)',
+            resize: 'none',
+            overflow: 'hidden',
+            whiteSpace: 'pre-wrap',
+            minWidth: '20px',
+            zIndex: 1000,
+          }}
+        />
       )}
 
-      {selectedItemIds.length === 1 && !isPresentationMode && (() => {
-          const selectedItem = items.find(item => item.id === selectedItemIds[0]);
-          if (selectedItem?.type === 'image' && selectedItem.isPdfPage) {
-              const { x, y, width } = getBoundingBox(selectedItem);
-              
-              const screenX = (x + width / 2) * transform.scale + transform.x;
-              const screenY = y * transform.scale + transform.y;
-
-              return (
-                  <button
-                      onClick={() => onEnterPresentation(selectedItem)}
-                      className="absolute bg-white p-2 rounded-full shadow-lg hover:bg-gray-100 transition-transform transform hover:scale-110 z-20"
-                      style={{
-                          left: `${screenX}px`,
-                          top: `${screenY}px`,
-                          transform: 'translate(-50%, -120%)',
-                      }}
-                      title="Start Presentation"
-                  >
-                      <Icon name="present" className="w-5 h-5" />
-                  </button>
-              );
-          }
-          return null;
-      })()}
-
+      {/* Zoom and other controls */}
       {!isPresentationMode && (
-          <div className="absolute bottom-4 right-4 bg-white rounded-lg shadow-xl p-2 flex items-center space-x-1 z-10 border border-gray-200">
-            <div className="flex items-center space-x-2 pr-2">
-                {backgroundColors.map(({ name, color }) => (
-                    <button
-                        key={color}
-                        title={name}
-                        onClick={() => setBackgroundColor(color)}
-                        className={`w-6 h-6 rounded-full border border-gray-300 transition-transform transform hover:scale-110 ${backgroundColor === color ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`}
-                        style={{ backgroundColor: color }}
-                    />
-                ))}
+        <>
+          <div className="absolute top-4 right-4 z-10 bg-white/70 backdrop-blur-md rounded-lg shadow-md p-1 flex flex-col space-y-1">
+            <button onClick={handleZoomIn} className="p-2 hover:bg-gray-200 rounded-md" title="Zoom In">
+              <Icon name="zoomIn" />
+            </button>
+            <button onClick={handleZoomOut} className="p-2 hover:bg-gray-200 rounded-md" title="Zoom Out">
+              <Icon name="zoomOut" />
+            </button>
+            <button onClick={handleResetZoom} className="p-2 hover:bg-gray-200 rounded-md" title="Reset Zoom">
+                <div className="text-xs font-bold">1:1</div>
+            </button>
+            <div className="h-px bg-gray-300 mx-1 my-1"></div>
+            <div className="flex items-center justify-center px-1 pt-1 pb-1">
+                <button
+                    title={backgroundButtonTitle}
+                    onClick={handleBackgroundColorCycle}
+                    className={`w-8 h-8 rounded-full border-2 border-white transition-transform transform hover:scale-110 ring-1 ring-gray-400`}
+                    style={{ backgroundColor: backgroundColor }}
+                />
             </div>
-            <div className="w-px h-6 bg-gray-200" />
-            <button onClick={handleZoomOut} className="p-2 rounded-md hover:bg-gray-100 text-gray-600" title="Zoom Out">
-              <Icon name="zoomOut" className="w-5 h-5"/>
-            </button>
-            <button onClick={handleResetZoom} className="px-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-md" title="Reset Zoom">
-              {Math.round(transform.scale * 100)}%
-            </button>
-            <button onClick={handleZoomIn} className="p-2 rounded-md hover:bg-gray-100 text-gray-600" title="Zoom In">
-              <Icon name="zoomIn" className="w-5 h-5"/>
-            </button>
           </div>
+
+          <div className="absolute top-4 left-4 z-10 text-xs text-gray-500 bg-white/50 px-2 py-1 rounded">
+            Zoom: {Math.round(transform.scale * 100)}%
+          </div>
+        </>
       )}
     </Fragment>
   );

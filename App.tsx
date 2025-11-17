@@ -7,9 +7,12 @@ import { FileUploadButton } from './components/FileUploadButton';
 import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem, TagItem, StickerItem } from './types';
 import { Icon } from './components/Icon';
 import { saveData, loadData, deleteData } from './lib/db';
+import { db } from './lib/firebase'; // Import Firebase
 import { Calculator } from './components/Calculator';
+import { Timer } from './components/Timer';
 import { PresenterRaffle } from './components/PresenterRaffle';
 import { TagPanel } from './components/TagPanel';
+import { Checklist } from './components/Checklist';
 
 declare const pdfjsLib: any;
 declare const jspdf: any;
@@ -19,6 +22,12 @@ const ITEMS_STORAGE_KEY = 'pdf-canvas-items';
 const TRANSFORM_STORAGE_KEY = 'pdf-canvas-transform';
 const SAVES_LIST_KEY = 'pdf-canvas-saves-list';
 const BACKGROUND_COLOR_STORAGE_KEY = 'pdf-canvas-background-color';
+
+const backgroundColors = [
+    { name: 'Chalkboard', color: '#3A6B35' },
+    { name: 'Off-white', color: '#F3F4F6' },
+    { name: 'Black', color: '#000000' },
+];
 
 // This function validates and migrates data loaded from storage to ensure it's
 // compatible with the current version of the application.
@@ -189,8 +198,11 @@ const App: React.FC = () => {
   const autoSaveMessageTimeoutRef = useRef<number | null>(null);
   const [autoSaveOpacity, setAutoSaveOpacity] = useState(0);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+  const [isTimerOpen, setIsTimerOpen] = useState(false);
   const [isPresenterRaffleOpen, setIsPresenterRaffleOpen] = useState(false);
   const [isTagPanelVisible, setIsTagPanelVisible] = useState(false);
+  const [isChecklistVisible, setIsChecklistVisible] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   
   // Presentation mode state
   const [presentationState, setPresentationState] = useState<{
@@ -294,24 +306,30 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const processSharedUrl = async () => {
-        if (window.location.hash.startsWith('#share=')) {
-            const encodedData = window.location.hash.substring(7); // Remove #share=
-            try {
-                const compressed = atob(encodedData).split('').map(c => c.charCodeAt(0));
-                const decompressed = pako.inflate(new Uint8Array(compressed), { to: 'string' });
-                const { items: sharedItems, transform: sharedTransform } = JSON.parse(decompressed);
+        if (window.location.hash.startsWith('#sharedCanvas=')) {
+            const sharedId = window.location.hash.substring(14); // Remove #sharedCanvas=
+            if (!sharedId) return;
 
+            try {
                 if (window.confirm('You\'ve opened a shared canvas link. Do you want to load it? This will replace your current canvas.')) {
-                    const itemsToLoad = validateAndMigrateItems(sharedItems, setStatusMessage);
-                    resetItemsHistory(itemsToLoad);
-                    setTransform(sharedTransform);
-                    setStatusMessage({ text: 'Shared canvas loaded successfully!', type: 'success' });
+                    setStatusMessage({ text: 'Loading shared canvas...', type: 'success' });
+                    const docRef = db.collection('sharedCanvases').doc(sharedId);
+                    const docSnap = await docRef.get();
+
+                    if (docSnap.exists) {
+                        const { items: sharedItems, transform: sharedTransform } = docSnap.data();
+                        const itemsToLoad = validateAndMigrateItems(sharedItems, setStatusMessage);
+                        resetItemsHistory(itemsToLoad);
+                        setTransform(sharedTransform);
+                        setStatusMessage({ text: 'Shared canvas loaded successfully!', type: 'success' });
+                    } else {
+                        throw new Error("Shared canvas not found.");
+                    }
                 }
             } catch (error) {
-                console.error("Failed to decode or decompress shared canvas data:", error);
+                console.error("Failed to load shared canvas from Firebase:", error);
                 setStatusMessage({ text: 'Failed to load shared canvas.', type: 'error' });
             } finally {
-                // Clean up the URL
                 history.replaceState(null, '', window.location.pathname + window.location.search);
             }
         }
@@ -398,8 +416,11 @@ const App: React.FC = () => {
         setIsLoadModalOpen(false);
         setIsShareModalOpen(false);
         setIsCalculatorOpen(false);
+        setIsTimerOpen(false);
         setIsPresenterRaffleOpen(false);
         setIsTagPanelVisible(false);
+        setIsChecklistVisible(false);
+        setIsMobileMenuOpen(false);
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
@@ -824,37 +845,24 @@ const App: React.FC = () => {
     setIsShareModalOpen(true);
   };
 
-  const handleGenerateShareLink = () => {
+  const handleGenerateShareLink = async () => {
     setIsGeneratingLink(true);
-    // Use a timeout to allow the UI to update to the "generating" state
-    setTimeout(() => {
-        try {
-            const dataToShare = { items, transform };
-            const jsonString = JSON.stringify(dataToShare);
-            const compressed = pako.deflate(jsonString);
-            
-            // Convert Uint8Array to binary string for btoa
-            let binaryString = '';
-            for (let i = 0; i < compressed.length; i++) {
-                binaryString += String.fromCharCode(compressed[i]);
-            }
-            const encoded = btoa(binaryString);
+    try {
+        const dataToShare = { items, transform };
+        
+        // Create a new document in the 'sharedCanvases' collection
+        const docRef = await db.collection('sharedCanvases').add(dataToShare);
 
-            const url = new URL(window.location.href);
-            url.hash = `share=${encoded}`;
-            
-            if(url.href.length > 8000) { // Conservative URL length limit
-                 setShareableLink('ERROR: Canvas is too large to share via link.');
-            } else {
-                 setShareableLink(url.href);
-            }
-        } catch (error) {
-            console.error("Failed to generate share link:", error);
-            setShareableLink('ERROR: Could not generate share link.');
-        } finally {
-            setIsGeneratingLink(false);
-        }
-    }, 50);
+        const url = new URL(window.location.href);
+        url.hash = `sharedCanvas=${docRef.id}`;
+        
+        setShareableLink(url.href);
+    } catch (error) {
+        console.error("Failed to generate share link with Firebase:", error);
+        setShareableLink('ERROR: Could not generate share link. Check console for details.');
+    } finally {
+        setIsGeneratingLink(false);
+    }
   };
 
   const handleOpenLoadModal = async () => {
@@ -1048,13 +1056,99 @@ const App: React.FC = () => {
   const currentFitTransform = getCurrentFitTransform();
   const isZoomedInPresentation = !!currentFitTransform && JSON.stringify(transform) !== JSON.stringify(currentFitTransform);
 
+  const singleSelectedItem = selectedItemIds.length === 1 ? items.find(i => i.id === selectedItemIds[0]) : null;
+  const canPresent = singleSelectedItem?.type === 'image' && !!singleSelectedItem.isPdfPage;
+
+  const renderMobileMenu = () => {
+    const MenuItem: React.FC<{icon: string, title: string, onClick: () => void, disabled?: boolean}> = ({icon, title, onClick, disabled}) => (
+        <button
+            onClick={() => { onClick(); setIsMobileMenuOpen(false); }}
+            disabled={disabled}
+            className="w-full flex items-center space-x-3 px-3 py-3 text-left text-gray-700 rounded-lg hover:bg-gray-100 disabled:text-gray-400 disabled:bg-white disabled:cursor-not-allowed transition-colors"
+        >
+            <Icon name={icon} className="w-5 h-5" />
+            <span>{title}</span>
+        </button>
+    );
+
+    return (
+      <div className="fixed inset-0 bg-black bg-opacity-50 z-50" onClick={() => setIsMobileMenuOpen(false)}>
+          <div
+              className="absolute right-0 top-0 h-full w-72 max-w-[80vw] bg-white shadow-xl p-4 overflow-y-auto animate-slide-in-right"
+              onClick={e => e.stopPropagation()}
+          >
+              <div className="flex justify-between items-center mb-4 pb-2 border-b">
+                  <h2 className="text-lg font-bold">Menu</h2>
+                  <button onClick={() => setIsMobileMenuOpen(false)} className="p-2 -mr-2 rounded-full hover:bg-gray-100">
+                      <Icon name="exit" />
+                  </button>
+              </div>
+              <div className="flex flex-col space-y-1">
+                  <MenuItem icon="undo" title="Undo" onClick={undo} disabled={!canUndo} />
+                  <MenuItem icon="redo" title="Redo" onClick={redo} disabled={!canRedo} />
+                  <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
+                  <MenuItem icon="present" title="Present Page" onClick={() => handleEnterPresentation(singleSelectedItem as ImageItem)} disabled={!canPresent} />
+                  <MenuItem icon="new-canvas" title="New Canvas" onClick={handleNewCanvas} disabled={items.length === 0} />
+                  <MenuItem icon="trash" title="Clear Canvas" onClick={handleClearCanvas} disabled={items.length === 0} />
+                  <MenuItem icon="checklist" title="Toggle Checklist" onClick={() => setIsChecklistVisible(prev => !prev)} />
+                   <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
+                  <MenuItem icon="cloud-upload" title="Save to Cloud" onClick={handleOpenSaveModal} disabled={!!isProcessingCloud} />
+                  <MenuItem icon="cloud-download" title="Load from Cloud" onClick={handleOpenLoadModal} disabled={!!isProcessingCloud} />
+                  <MenuItem icon="share" title="Share Canvas" onClick={handleOpenShareModal} disabled={items.length === 0} />
+                  <MenuItem icon="save" title="Save as PDF" onClick={handleSavePdf} disabled={isSavingPdf || items.length === 0} />
+                  <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
+                  <MenuItem icon="raffle" title="Presenter Raffle" onClick={() => setIsPresenterRaffleOpen(prev => !prev)} />
+                  <MenuItem icon="calculator" title="Calculator" onClick={() => setIsCalculatorOpen(prev => !prev)} />
+                  <MenuItem icon="timer" title="Timer" onClick={() => setIsTimerOpen(prev => !prev)} />
+                  <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
+                  <div className="px-3 py-2">
+                    <h3 className="text-sm font-semibold text-gray-500 mb-2">Background</h3>
+                    <div className="flex items-center space-x-3">
+                        {backgroundColors.map(({ name, color }) => (
+                            <button
+                                key={color}
+                                title={name}
+                                onClick={() => setBackgroundColor(color)}
+                                className={`w-8 h-8 rounded-full border-2 border-white transition-transform transform hover:scale-110 ${backgroundColor === color ? 'ring-2 ring-blue-500 ring-offset-1' : 'ring-1 ring-gray-300'}`}
+                                style={{ backgroundColor: color }}
+                            />
+                        ))}
+                    </div>
+                  </div>
+              </div>
+          </div>
+      </div>
+    );
+  };
 
   return (
     <div className="w-screen h-screen flex flex-col font-sans overflow-hidden">
       {!presentationState.item && (
-        <header className="flex items-center justify-between p-2 bg-white shadow-md z-20">
-          <div className="flex items-center space-x-2">
-              <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+        <>
+        {/* Desktop Header */}
+        <header className="hidden md:grid grid-cols-3 items-center p-2 bg-white shadow-md z-20">
+          {/* Left Controls */}
+          <div className="flex items-center space-x-2 justify-start">
+            <button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+                <Icon name="undo" className="w-5 h-5"/>
+            </button>
+            <button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+                <Icon name="redo" className="w-5 h-5"/>
+            </button>
+            <button onClick={() => handleEnterPresentation(singleSelectedItem as ImageItem)} disabled={!canPresent} title="Present Page" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+                <Icon name="present" className="w-5 h-5"/>
+            </button>
+            <button onClick={handleNewCanvas} disabled={items.length === 0} title="New Canvas" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+                <Icon name="new-canvas" className="w-5 h-5"/>
+            </button>
+            <button onClick={() => setIsChecklistVisible(prev => !prev)} title="Checklist" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 transition-colors">
+                <Icon name="checklist" className="w-5 h-5"/>
+            </button>
+          </div>
+          {/* Centered Title */}
+          <div className="flex items-center space-x-2 justify-center">
+            <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+            <div>
               <div
                   className="text-xs text-gray-500 hover:text-gray-800 cursor-pointer transition-colors"
                   title="kang@tcreator.kr"
@@ -1065,118 +1159,66 @@ const App: React.FC = () => {
               >
                   by @teacher.kang
               </div>
-              <div className="w-px h-6 bg-gray-300"></div>
-               <button
-                  onClick={undo}
-                  disabled={!canUndo}
-                  title="Undo (Ctrl+Z)"
-                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-               >
-                  <Icon name="undo" className="w-5 h-5"/>
-               </button>
-               <button
-                  onClick={redo}
-                  disabled={!canRedo}
-                  title="Redo (Ctrl+Y)"
-                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-               >
-                  <Icon name="redo" className="w-5 h-5"/>
-               </button>
-               <button
-                  onClick={handleNewCanvas}
-                  disabled={items.length === 0}
-                  title="New Canvas"
-                  className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-               >
-                  <Icon name="new-canvas" className="w-5 h-5"/>
-               </button>
-               <button
-                    onClick={() => setIsTagPanelVisible(prev => !prev)}
-                    disabled={tagItems.length === 0}
-                    title="Toggle Tags Panel"
-                    className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors"
-                 >
-                    <Icon name="tag" className="w-5 h-5"/>
-                 </button>
+            </div>
           </div>
-          <div className="flex items-center space-x-2">
-              <div className="text-sm text-gray-500 transition-opacity duration-500" style={{ opacity: autoSaveOpacity }}>
-                {autoSaveMessage.current}
+
+          {/* Right Controls */}
+          <div className="flex items-center space-x-2 justify-end">
+            <div className="text-sm text-gray-500 transition-opacity duration-500" style={{ opacity: autoSaveOpacity }}>
+              {autoSaveMessage.current}
+            </div>
+            {statusMessage && (
+              <div className={`hidden lg:block text-sm px-3 py-1 rounded-md transition-opacity duration-300 ${statusMessage.type === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                {statusMessage.text}
               </div>
-              {statusMessage && (
-                <div className={`text-sm px-3 py-1 rounded-md transition-opacity duration-300 ${statusMessage.type === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                  {statusMessage.text}
-                </div>
-              )}
-            <button
-                onClick={() => setIsPresenterRaffleOpen(prev => !prev)}
-                title="Presenter Raffle"
-                className={`p-2 rounded-lg shadow-md transition-colors ${isPresenterRaffleOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}
-             >
+            )}
+            <button onClick={() => setIsPresenterRaffleOpen(prev => !prev)} title="Presenter Raffle" className={`p-2 rounded-lg shadow-md transition-colors ${isPresenterRaffleOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}>
                 <Icon name="raffle" />
-             </button>
-            <button
-                onClick={() => setIsCalculatorOpen(prev => !prev)}
-                title="Calculator"
-                className={`p-2 rounded-lg shadow-md transition-colors ${isCalculatorOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}
-             >
+            </button>
+            <button onClick={() => setIsCalculatorOpen(prev => !prev)} title="Calculator" className={`p-2 rounded-lg shadow-md transition-colors ${isCalculatorOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}>
                 <Icon name="calculator" />
-             </button>
-             <button
-              onClick={handleClearCanvas}
-              title="Clear Canvas"
-              disabled={items.length === 0}
-              className="p-2 bg-red-500 text-white rounded-lg shadow-md hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-            >
+            </button>
+             <button onClick={() => setIsTimerOpen(prev => !prev)} title="Timer" className={`p-2 rounded-lg shadow-md transition-colors ${isTimerOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}>
+                <Icon name="timer" />
+            </button>
+            <button onClick={handleClearCanvas} title="Clear Canvas" disabled={items.length === 0} className="p-2 bg-red-500 text-white rounded-lg shadow-md hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors">
               <Icon name="trash" />
             </button>
             <div className="w-px h-6 bg-gray-300"></div>
-              <button
-                  onClick={handleOpenSaveModal}
-                  disabled={!!isProcessingCloud}
-                  className="p-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors"
-                  title="Save to Cloud"
-              >
-                  <Icon name="cloud-upload" />
-              </button>
-              <button
-                  onClick={handleOpenLoadModal}
-                  disabled={!!isProcessingCloud}
-                  className="p-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors"
-                  title="Load from Cloud"
-              >
-                  <Icon name="cloud-download" />
-              </button>
-              <button
-                  onClick={handleOpenShareModal}
-                  disabled={items.length === 0}
-                  className="p-2 bg-purple-600 text-white rounded-lg shadow-md hover:bg-purple-700 disabled:bg-purple-300 disabled:cursor-not-allowed transition-colors"
-                  title="Share Canvas"
-              >
-                  <Icon name="share" />
-              </button>
+            <button onClick={handleOpenSaveModal} disabled={!!isProcessingCloud} className="p-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors" title="Save to Cloud">
+                <Icon name="cloud-upload" />
+            </button>
+            <button onClick={handleOpenLoadModal} disabled={!!isProcessingCloud} className="p-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors" title="Load from Cloud">
+                <Icon name="cloud-download" />
+            </button>
+            <button onClick={handleOpenShareModal} disabled={items.length === 0} className="p-2 bg-purple-600 text-white rounded-lg shadow-md hover:bg-purple-700 disabled:bg-purple-300 disabled:cursor-not-allowed transition-colors" title="Share Canvas">
+                <Icon name="share" />
+            </button>
             <div className="w-px h-6 bg-gray-300"></div>
-            <button
-              onClick={handleSavePdf}
-              disabled={isSavingPdf || items.length === 0}
-              title="Save as PDF"
-              className={`flex items-center justify-center ${isSavingPdf ? 'px-4 py-2' : 'p-2'} bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors`}
-            >
+            <button onClick={handleSavePdf} disabled={isSavingPdf || items.length === 0} title="Save as PDF" className={`flex items-center justify-center ${isSavingPdf ? 'px-4 py-2' : 'p-2'} bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors`}>
               {isSavingPdf ? (
-                <>
-                  <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  <span>Saving...</span>
-                </>
-              ) : (
-                  <Icon name="save" />
-              )}
+                <><svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span>Saving...</span></>
+              ) : ( <Icon name="save" /> )}
             </button>
             <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
           </div>
         </header>
+
+        {/* Mobile Header */}
+        <header className="flex md:hidden items-center justify-between p-2 bg-white shadow-md z-20">
+            <div className="flex items-center space-x-2">
+                <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+            </div>
+            <div className="flex items-center space-x-2">
+                <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
+                <button onClick={() => setIsMobileMenuOpen(true)} className="p-2 text-gray-700 rounded-lg hover:bg-gray-100">
+                    <Icon name="menu" />
+                </button>
+            </div>
+        </header>
+
+        {isMobileMenuOpen && renderMobileMenu()}
+        </>
       )}
       <div className="relative flex-grow overflow-hidden" ref={canvasWrapperRef}>
           {!presentationState.item ? (
@@ -1195,6 +1237,7 @@ const App: React.FC = () => {
                     onClose={() => setIsTagPanelVisible(false)}
                 />
             )}
+            {isChecklistVisible && <Checklist onClose={() => setIsChecklistVisible(false)} />}
             </>
           ) : (
             <>
@@ -1247,6 +1290,7 @@ const App: React.FC = () => {
             redo={redo}
             backgroundColor={backgroundColor}
             setBackgroundColor={setBackgroundColor}
+            backgroundColors={backgroundColors}
             onEnterPresentation={handleEnterPresentation}
             isPresentationMode={!!presentationState.item}
             presentationFitTransform={currentFitTransform}
@@ -1396,7 +1440,17 @@ const App: React.FC = () => {
         </div>
       )}
       {isCalculatorOpen && <Calculator onClose={() => setIsCalculatorOpen(false)} />}
+      {isTimerOpen && <Timer onClose={() => setIsTimerOpen(false)} />}
       {isPresenterRaffleOpen && <PresenterRaffle onClose={() => setIsPresenterRaffleOpen(false)} />}
+      <style>{`
+        @keyframes slide-in-right {
+            from { transform: translateX(100%); }
+            to { transform: translateX(0); }
+        }
+        .animate-slide-in-right {
+            animation: slide-in-right 0.3s ease-out forwards;
+        }
+      `}</style>
     </div>
   );
 };
