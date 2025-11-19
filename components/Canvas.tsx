@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState, useCallback, Fragment } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+// import { v4 as uuidv4 } from 'uuid'; // 오류를 유발하는 라이브러리 제거
 import { CanvasItem, Tool, ToolOptions, PathItem, ShapeItem, Transform, TextItem, ShapeType, ImageItem, TagItem, StickerItem, StickerType } from '../types';
 import { Icon } from './Icon';
 
@@ -24,8 +24,18 @@ interface CanvasProps {
 
 const TAG_ICON_SIZE = 32; // in world units
 
+// 안전한 ID 생성 함수 (uuid 라이브러리 대체)
+const generateId = () => {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+};
+
 // Duplicating SVGs here to avoid creating new files and to keep component logic contained.
-// This is not ideal for maintenance but satisfies the "minimal changes" requirement.
 const stickerSvgs: Record<StickerType, string> = {
     'like': `<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg" x="0" y="0" viewBox="0 0 512 512" style="enable-background:new 0 0 512 512" xml:space="preserve"><style>.st1{fill:#edf3fc}.st3{fill:#ffbe1b}.st10{fill:#5d8ef9}</style><path class="st1" d="M255.999 40.928c-118.778 0-215.071 96.294-215.071 215.074 0 118.776 96.292 215.068 215.071 215.068S471.07 374.778 471.07 256.002c0-118.78-96.293-215.074-215.071-215.074z"/><path class="st1" d="M255.999 1C115.391 1 1 115.392 1 256.002 1 396.609 115.391 511 255.999 511S511 396.609 511 256.002C511 115.392 396.607 1 255.999 1zm0 501.832c-136.103 0-246.83-110.728-246.83-246.83 0-136.104 110.727-246.833 246.83-246.833 136.102 0 246.832 110.729 246.832 246.833 0 136.102-110.73 246.83-246.832 246.83z"/><path d="M381.407 207.456h-81.964c-9.08 0-10.778-7.191-7.534-16.765 3.198-9.442 6.567-21.166 6.567-35.865 0-18.414-10.757-41.97-28.877-41.97-11.236 0-7.264 32.144-22.979 66.615-8.754 19.201-31.548 51.729-41.031 60.3v96.463c4.617 7.395 17.269 23.91 38.191 23.91 19.279 0 106.609-.065 106.609-.065 27.754 0 28.066-34.917 9.716-37.921l4.978.175c17.566-1.894 24.937-33.098 2.472-38.779l4.189-.076c16.783-1.763 24.489-31.634 1.11-38.294l5.55-.562c24.931-.35 26.578-37.101 3.003-37.166z" style="fill:#8ac9f9"/><path class="st3" d="M205.588 230.008v118.035c0 6.687-5.429 12.102-12.103 12.102H148.35c-6.688 0-12.102-5.415-12.102-12.102V230.008c0-6.673 5.414-12.103 12.102-12.103h45.135c6.674 0 12.103 5.43 12.103 12.103z"/><circle cx="183.037" cy="241.202" r="9.263" style="fill:#fff"/><path class="st3" d="M134.72 197.438a25.003 25.003 0 0 1-18.176-18.173l-.38-1.527-.385 1.527a24.997 24.997 0 0 1-18.173 18.173l-1.528.384 1.528.385a24.995 24.995 0 0 1 18.173 18.171l.385 1.526.38-1.526a25.002 25.002 0 0 1 18.176-18.171l1.528-.385-1.528-.384zM204.324 156.354a37.72 37.72 0 0 1-27.42-27.417l-.573-2.304-.58 2.304a37.71 37.71 0 0 1-27.417 27.417l-2.304.58 2.304.58a37.709 37.709 0 0 1 27.417 27.414l.58 2.303.573-2.303a37.72 37.72 0 0 1 27.42-27.414l2.305-.58-2.305-.58z"/><path class="st10" d="M287.335 400.495a35.794 35.794 0 0 1-26.02-26.017l-.543-2.186-.551 2.186a35.784 35.784 0 0 1-26.017 26.017l-2.187.55 2.187.55a35.785 35.785 0 0 1 26.017 26.014l.551 2.185.543-2.185a35.795 35.795 0 0 1 26.02-26.014l2.187-.55-2.187-.55z"/><path d="M385.9 157.943a34.217 34.217 0 0 1-24.874-24.87l-.52-2.09-.526 2.09a34.205 34.205 0 0 1-24.87 24.87l-2.09.526 2.09.526a34.205 34.205 0 0 1 24.87 24.867l.526 2.089.52-2.089a34.216 34.216 0 0 1 24.874-24.867l2.091-.526-2.091-.526z" style="fill:#330d84"/><g><path class="st10" d="M332.038 385.9a16.082 16.082 0 0 1-11.69-11.689l-.244-.982-.247.982a16.077 16.077 0 0 1-11.689 11.689l-.983.247.983.248a16.076 16.076 0 0 1 11.689 11.688l.247.981.244-.981a16.082 16.082 0 0 1 11.69-11.688l.983-.248-.983-.247z"/></g></svg>`,
     'star': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" xml:space="preserve"><circle fill="#FFE352" cx="256" cy="256" r="246"/><circle fill="#FFB236" cx="256" cy="256" r="200"/><path fill="#FFE352" d="m256 85.777 50.061 101.434L418 203.477l-81 78.956 19.121 111.486L256 341.282l-100.122 52.637L175 282.433l-81-78.956 111.939-16.266z"/></svg>`,
@@ -487,7 +497,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     
     if (selectedTool === 'tag') {
         const newTagItem: Omit<TagItem, 'title' | 'zIndex'> = {
-            id: uuidv4(), type: 'tag', x, y, visible: true,
+            id: generateId(), type: 'tag', x, y, visible: true,
         };
         setItems(currentItems => {
             const maxZIndex = currentItems.length > 0 ? Math.max(...currentItems.map(i => i.zIndex)) : -1;
@@ -508,7 +518,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         const dataUrl = 'data:image/svg+xml;base64,' + btoa(svgString);
         
         const newStickerItem: StickerItem = {
-            id: uuidv4(),
+            id: generateId(),
             type: 'sticker',
             stickerType,
             dataUrl,
@@ -527,9 +537,8 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         return; // single-click action
     }
 
-    setIsDrawing(true);
-
     if (selectedTool === 'select') {
+        setIsDrawing(true);
         const selectedItemIfOnlyOne = selectedItemIds.length === 1 ? items.find(i => i.id === selectedItemIds[0]) : null;
         if (selectedItemIfOnlyOne?.type === 'text') {
             const handle = getResizeHandleAtPos(x, y, selectedItemIfOnlyOne);
@@ -578,29 +587,33 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
             setMarquee({ x1: x, y1: y, x2: x, y2: y });
         }
     } else if (selectedTool === 'text') {
+        e.preventDefault();
         const newTextItem: TextItem = {
-            id: uuidv4(), type: 'text', x, y, text: '',
+            id: generateId(), type: 'text', x, y, text: '',
             color: toolOptions.strokeColor, fontSize: toolOptions.fontSize,
             fontFamily: 'sans-serif', isBold: toolOptions.isBold, isItalic: toolOptions.isItalic,
-            width: 0, height: 0, zIndex: 0, visible: true
+            width: 1, height: toolOptions.fontSize * 1.2, // Start with a minimal size
+            zIndex: 0, visible: true
         };
         setEditingText({ item: newTextItem, isNew: true });
-        setIsDrawing(false); 
     } else if (selectedTool === 'pen' || selectedTool === 'highlighter') {
+        setIsDrawing(true);
         setCurrentItem({
-            id: uuidv4(), type: 'path', x, y, points: [{ x, y }],
+            id: generateId(), type: 'path', x, y, points: [{ x, y }],
             strokeColor: toolOptions.strokeColor, strokeWidth: toolOptions.strokeWidth,
             isHighlighter: selectedTool === 'highlighter',
             zIndex: 0, visible: true
         } as PathItem);
     } else if (['rectangle', 'circle', 'triangle', 'pentagon'].includes(selectedTool)) {
+        setIsDrawing(true);
         setCurrentItem({
-            id: uuidv4(), type: 'shape', shape: selectedTool as ShapeType, x, y, width: 0, height: 0,
+            id: generateId(), type: 'shape', shape: selectedTool as ShapeType, x, y, width: 0, height: 0,
             strokeColor: toolOptions.strokeColor, strokeWidth: toolOptions.strokeWidth,
             fillColor: toolOptions.fillColor,
             zIndex: 0, visible: true
         } as ShapeItem);
     } else if (selectedTool === 'eraser') {
+      setIsDrawing(true);
       const isCtrl = 'ctrlKey' in e && (e.ctrlKey || e.metaKey);
       setIsPartialErasing(isCtrl);
 
@@ -775,7 +788,6 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
             }
             setCurrentItem({ ...currentItem, width, height });
         }
-    } else if (selectedTool === 'eraser' && isDrawing) { // This part is now handled by the new logic at the top
     }
   };
 
@@ -822,7 +834,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
                 itemsToDelete.add(item.id);
                 modifiedItems[item.id] = newSegments.map(points => ({
                     ...item,
-                    id: uuidv4(),
+                    id: generateId(),
                     points,
                     x: points[0].x,
                     y: points[0].y,
@@ -1014,17 +1026,25 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     }
   };
 
-  const handleTextInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const textarea = e.target;
-    textarea.style.height = 'auto';
-    textarea.style.height = `${textarea.scrollHeight}px`;
+  const handleTextInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const textarea = e.target;
+      textarea.style.height = 'auto'; // Reset height to shrink if needed
+      textarea.style.height = `${textarea.scrollHeight}px`;
 
-    const ctx = getCanvasContext();
-    if (ctx && editingText.item) {
-        const { width } = measureMultilineText(ctx, { ...editingText.item, text: textarea.value });
-        textarea.style.width = `${(width + 5) * transform.scale}px`;
-    }
-  };
+      const ctx = getCanvasContext();
+      if (ctx && editingText.item) {
+          const tempItem = { ...editingText.item, text: textarea.value };
+          const { width } = measureMultilineText(ctx, tempItem);
+          
+          // Add a buffer for the cursor to prevent premature wrapping
+          const buffer = editingText.item.fontSize;
+          // Set a minimum width to prevent the box from becoming too small
+          const minWidth = Math.max(buffer * 2, 40);
+          const newWidth = width + buffer;
+
+          textarea.style.width = `${Math.max(newWidth, minWidth) * transform.scale}px`;
+      }
+  }, [editingText.item, getCanvasContext, transform.scale]);
   
   const zoomAtPoint = (factor: number, x: number, y: number) => {
     let newScale = transform.scale * factor;
@@ -1071,14 +1091,12 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     const canvas = canvasRef.current;
     if (!canvas) return;
     const handleKeyDown = (e: KeyboardEvent) => { 
-        if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
             e.preventDefault();
             undo();
-        } else if ((e.ctrlKey || e.metaKey) && e.key === 'y') {
+        } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') {
             e.preventDefault();
             redo();
-        } else if (e.code === 'Space' && !isDrawing && !editingText.item) { 
-            e.preventDefault(); setIsPanningMode(true); 
         } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItemIds.length > 0) {
             if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
                return;
@@ -1088,18 +1106,15 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
            setSelectedItemIds([]);
        }
     };
-    const handleKeyUp = (e: KeyboardEvent) => { if (e.code === 'Space') { e.preventDefault(); setIsPanningMode(false); }};
     const handleWheel = (e: WheelEvent) => { e.preventDefault(); const { x, y } = getMousePos(e); zoomAtPoint(e.deltaY < 0 ? 1.1 : 1 / 1.1, x, y); };
 
     window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
       canvas.removeEventListener('wheel', handleWheel);
     };
-  }, [isDrawing, transform, editingText.item, undo, redo, selectedItemIds, setItems, setSelectedItemIds]); 
+  }, [undo, redo, selectedItemIds, setItems, setSelectedItemIds]); 
   
   useEffect(() => {
     if (editingText.item && textInputRef.current) {
@@ -1108,15 +1123,10 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         textarea.focus();
         textarea.select();
         
-        const ctx = getCanvasContext();
-        if (ctx) {
-            const { width } = measureMultilineText(ctx, editingText.item);
-            textarea.style.width = `${Math.max(20, width + 5)}px`;
-        }
-        textarea.style.height = 'auto';
-        textarea.style.height = `${textarea.scrollHeight}px`;
+        // Trigger resize calculation to set the initial size correctly
+        handleTextInputChange({ target: textarea } as React.ChangeEvent<HTMLTextAreaElement>);
     }
-  }, [editingText.item, getCanvasContext]);
+  }, [editingText.item, handleTextInputChange]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1242,13 +1252,12 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
             fontStyle: editingText.item.isItalic ? 'italic' : 'normal',
             border: '1px dashed #3B82F6',
             outline: 'none',
-            padding: '2px',
+            padding: '0',
             margin: '0',
-            background: 'rgba(255, 255, 255, 0.8)',
+            background: 'transparent',
             resize: 'none',
             overflow: 'hidden',
             whiteSpace: 'pre-wrap',
-            minWidth: '20px',
             zIndex: 1000,
           }}
         />

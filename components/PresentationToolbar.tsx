@@ -238,7 +238,7 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
             />
             <ToolButton
                 icon="hand"
-                label="Pan (Spacebar)"
+                label="Pan (H / Space)"
                 isActive={selectedTool === 'hand'}
                 onClick={() => handleMainToolClick('hand', 'simple')}
             />
@@ -251,13 +251,13 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
             />
             <ToolButton
                 icon="highlighter"
-                label="Highlighter (H)"
+                label="Highlighter (L)"
                 isActive={selectedTool === 'highlighter'}
                 onClick={() => handleMainToolClick('highlighter', 'drawing')}
             />
             <ToolButton
               icon="text"
-              label="Text (T)"
+              label="Text"
               isActive={selectedTool === 'text'}
               onClick={() => handleMainToolClick('text', 'text')}
             />
@@ -269,19 +269,19 @@ export const PresentationToolbar: React.FC<PresentationToolbarProps> = ({
             />
             <ToolButton
               icon="sticker"
-              label="Sticker"
+              label="Sticker (Q)"
               isActive={selectedTool === 'sticker'}
               onClick={() => handleMainToolClick('sticker', 'sticker')}
             />
             <ToolButton
               icon="tag"
-              label="Tag"
+              label="Tag (T)"
               isActive={selectedTool === 'tag'}
               onClick={() => handleMainToolClick('tag', 'simple')}
             />
             <ToolButton
                 icon="eraser"
-                label="Eraser"
+                label="Eraser (E)"
                 isActive={selectedTool === 'eraser'}
                 onClick={() => handleMainToolClick('eraser', 'simple')}
             />

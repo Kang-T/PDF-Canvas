@@ -7,7 +7,7 @@ const firebaseConfig = {
   apiKey: "AIzaSyDpQZwOqW4OZXCNyJslcq7RmFQSMFZiBSQ",
   authDomain: "pdf-teach.firebaseapp.com",
   projectId: "pdf-teach",
-  storageBucket: "pdf-teach.firebasestorage.app",
+  storageBucket: "",
   messagingSenderId: "300169321832",
   appId: "1:300169321832:web:18bb6b7aeca649d9100add",
   measurementId: "G-3DLTTKD7MD"

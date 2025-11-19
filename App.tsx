@@ -1,5 +1,5 @@
+
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { v4 as uuidv4 } from 'uuid';
 import { Canvas } from './components/Canvas';
 import { Toolbar } from './components/Toolbar';
 import { PresentationToolbar } from './components/PresentationToolbar';
@@ -28,6 +28,30 @@ const backgroundColors = [
     { name: 'Off-white', color: '#F3F4F6' },
     { name: 'Black', color: '#000000' },
 ];
+
+// Helper to compress data string to base64 using pako
+const compressData = (data: string): string => {
+    const compressed = pako.deflate(data);
+    // Efficiently convert Uint8Array to binary string
+    let binary = '';
+    const len = compressed.byteLength;
+    const CHUNK_SIZE = 0x8000; // 32768
+    for (let i = 0; i < len; i += CHUNK_SIZE) {
+        const slice = compressed.subarray(i, Math.min(i + CHUNK_SIZE, len));
+        binary += String.fromCharCode.apply(null, slice as unknown as number[]);
+    }
+    return btoa(binary);
+};
+
+// Helper to decompress base64 string to original data using pako
+const decompressData = (base64: string): string => {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return pako.inflate(bytes, { to: 'string' });
+};
 
 // This function validates and migrates data loaded from storage to ensure it's
 // compatible with the current version of the application.
@@ -91,12 +115,10 @@ const validateAndMigrateItems = (
         .filter((item): item is CanvasItem => item !== null);
 
     const discardedCount = itemsData.length - validatedItems.length;
-    // FIX: Corrected typo, was `discardCount`, should be `discardedCount`.
     if (discardedCount > 0) {
         // Use a timeout to ensure this message doesn't get immediately overwritten
         setTimeout(() => {
             statusSetter({
-                // FIX: Corrected typo, was `discardCount`, should be `discardedCount`.
                 text: `${discardedCount} incompatible item(s) were discarded during load.`,
                 type: 'error'
             });
@@ -152,6 +174,15 @@ const useHistory = <T,>(initialState: T) => {
   };
 };
 
+const generateId = () => {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+};
 
 const App: React.FC = () => {
   const [isLoadedFromDB, setIsLoadedFromDB] = useState(false);
@@ -204,6 +235,10 @@ const App: React.FC = () => {
   const [isChecklistVisible, setIsChecklistVisible] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   
+  // Refs for keyboard shortcuts
+  const previousToolRef = useRef<Tool | null>(null);
+  const isSpacePressedRef = useRef(false);
+
   // Presentation mode state
   const [presentationState, setPresentationState] = useState<{
     item: ImageItem | null;
@@ -317,10 +352,42 @@ const App: React.FC = () => {
                     const docSnap = await docRef.get();
 
                     if (docSnap.exists) {
-                        const { items: sharedItems, transform: sharedTransform } = docSnap.data();
+                        const data = docSnap.data();
+                        let finalPackedData = '';
+                        
+                        if (data.packedData) {
+                            // Legacy or small file
+                            finalPackedData = data.packedData;
+                        } else if (data.totalChunks) {
+                             // Large chunked file
+                             setStatusMessage({ text: 'Downloading large canvas...', type: 'success' });
+                             const chunksSnapshot = await docRef.collection('chunks').orderBy('index').get();
+                             chunksSnapshot.forEach((chunkDoc: any) => {
+                                 finalPackedData += chunkDoc.data().data;
+                             });
+                        }
+
+                        let sharedItems, sharedTransform;
+                        
+                        if (finalPackedData) {
+                            try {
+                                const jsonString = decompressData(finalPackedData);
+                                const parsed = JSON.parse(jsonString);
+                                sharedItems = parsed.items;
+                                sharedTransform = parsed.transform;
+                            } catch (e) {
+                                console.error("Decompression failed", e);
+                                throw new Error("Failed to process shared data.");
+                            }
+                        } else {
+                            // Fallback for older uncompressed shares (V1)
+                            sharedItems = data.items;
+                            sharedTransform = data.transform;
+                        }
+
                         const itemsToLoad = validateAndMigrateItems(sharedItems, setStatusMessage);
                         resetItemsHistory(itemsToLoad);
-                        setTransform(sharedTransform);
+                        if (sharedTransform) setTransform(sharedTransform);
                         setStatusMessage({ text: 'Shared canvas loaded successfully!', type: 'success' });
                     } else {
                         throw new Error("Shared canvas not found.");
@@ -404,6 +471,31 @@ const App: React.FC = () => {
     }
   }, [backgroundColor, isLoadedFromDB]);
 
+  const handleNewCanvas = useCallback(() => {
+    if (window.confirm('Are you sure you want to create a new canvas? This will clear the current canvas and cannot be undone.')) {
+      resetItemsHistory([]);
+      setTransform({ scale: 1, x: 0, y: 0 });
+      setSelectedItemIds([]);
+      deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
+      deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
+    }
+  }, [resetItemsHistory]);
+
+  const fetchSavesList = useCallback(async () => {
+    const list = await loadData<SaveMetadata[]>(SAVES_LIST_KEY);
+    setSavesList(list || []);
+    return list || [];
+  }, []);
+
+  const handleOpenSaveModal = useCallback(() => {
+    setSaveName('');
+    setIsSaveModalOpen(true);
+  }, []);
+  
+  const handleOpenLoadModal = useCallback(async () => {
+    await fetchSavesList();
+    setIsLoadModalOpen(true);
+  }, [fetchSavesList]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -426,15 +518,46 @@ const App: React.FC = () => {
         return;
       }
       
+      // Spacebar for Hand tool (Temporary Toggle)
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!isSpacePressedRef.current) {
+            isSpacePressedRef.current = true;
+            previousToolRef.current = selectedTool;
+            handleToolSelect('hand');
+        }
+        return;
+      }
+
       const key = e.key.toLowerCase();
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+
+      if (isCtrlOrMeta && key === 's') {
+        e.preventDefault();
+        if (!isProcessingCloud) handleOpenSaveModal();
+        return;
+      }
+      if (isCtrlOrMeta && key === 'l') {
+        e.preventDefault();
+        if (!isProcessingCloud) handleOpenLoadModal();
+        return;
+      }
+      if (isCtrlOrMeta && key === 'n') {
+        e.preventDefault();
+        if (items.length > 0) handleNewCanvas();
+        return;
+      }
       
       const toolMap: { [key: string]: Tool } = {
         's': 'select',
+        'h': 'hand',
         'p': 'pen',
-        'h': 'highlighter',
-        't': 'text',
-        'r': 'rectangle',
+        'l': 'highlighter',
         'c': 'circle',
+        'r': 'rectangle',
+        't': 'tag',
+        'e': 'eraser',
+        'q': 'sticker',
       };
 
       if (toolMap[key]) {
@@ -456,9 +579,30 @@ const App: React.FC = () => {
         }
       }
     };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+        if (e.code === 'Space') {
+             if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+                return;
+            }
+            // e.preventDefault(); // Often unnecessary on keyup but safe
+            if (isSpacePressedRef.current) {
+                isSpacePressedRef.current = false;
+                if (previousToolRef.current) {
+                    handleToolSelect(previousToolRef.current);
+                    previousToolRef.current = null;
+                }
+            }
+        }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleToolSelect, presentationState.item, handleExitPresentation]);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool]);
 
   const handlePaste = useCallback(async (event: ClipboardEvent) => {
     const clipboardItems = event.clipboardData?.items;
@@ -494,7 +638,7 @@ const App: React.FC = () => {
                 const viewportCenterY = (window.innerHeight / 2 - transform.y) / transform.scale;
 
                 const newImageItem: ImageItem = {
-                    id: uuidv4(),
+                    id: generateId(),
                     type: 'image',
                     width,
                     height,
@@ -552,7 +696,8 @@ const App: React.FC = () => {
 
           if (context) {
             await page.render({ canvasContext: context, viewport: viewport }).promise;
-            const dataUrl = canvas.toDataURL();
+            // Use JPEG with 0.7 quality to drastically reduce size for Firestore storage
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
             pagesForThisFile.push({
               type: 'image',
               width: viewport.width,
@@ -599,7 +744,7 @@ const App: React.FC = () => {
             
             pagesFromFile.forEach(pageData => {
                 const item: ImageItem = {
-                    id: uuidv4(),
+                    id: generateId(),
                     ...pageData,
                     x: currentX,
                     y: currentY,
@@ -809,16 +954,6 @@ const App: React.FC = () => {
     }
   };
 
-  const handleNewCanvas = () => {
-    if (window.confirm('Are you sure you want to create a new canvas? This will clear the current canvas and cannot be undone.')) {
-      resetItemsHistory([]);
-      setTransform({ scale: 1, x: 0, y: 0 });
-      setSelectedItemIds([]);
-      deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
-      deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
-    }
-  };
-
   const handleClearCanvas = () => {
     if (window.confirm('Are you sure you want to clear the entire canvas? This action cannot be undone.')) {
       resetItemsHistory([]);
@@ -829,17 +964,6 @@ const App: React.FC = () => {
     }
   };
 
-  const fetchSavesList = async () => {
-    const list = await loadData<SaveMetadata[]>(SAVES_LIST_KEY);
-    setSavesList(list || []);
-    return list || [];
-  };
-
-  const handleOpenSaveModal = () => {
-    setSaveName('');
-    setIsSaveModalOpen(true);
-  };
-  
   const handleOpenShareModal = () => {
     setShareableLink('');
     setIsShareModalOpen(true);
@@ -848,26 +972,67 @@ const App: React.FC = () => {
   const handleGenerateShareLink = async () => {
     setIsGeneratingLink(true);
     try {
-        const dataToShare = { items, transform };
-        
-        // Create a new document in the 'sharedCanvases' collection
-        const docRef = await db.collection('sharedCanvases').add(dataToShare);
+        // Serialize and compress the data to fit into Firestore's 1MB limit
+        // Using Pako to deflate the JSON string, then converting to Base64
+        const jsonString = JSON.stringify({ items, transform });
+        const compressedBase64 = compressData(jsonString);
 
-        const url = new URL(window.location.href);
-        url.hash = `sharedCanvas=${docRef.id}`;
+        // Firestore Document Limit is 1MB. 
+        // We use a safer threshold (e.g., ~800KB) to decide whether to chunk.
+        const CHUNK_SIZE = 800000; // approx 800KB characters
         
-        setShareableLink(url.href);
+        // Create a new document reference to get an ID
+        const docRef = db.collection('sharedCanvases').doc();
+        
+        if (compressedBase64.length <= CHUNK_SIZE) {
+            // Data is small enough to fit in a single document field
+            await docRef.set({ 
+                packedData: compressedBase64,
+                version: 2,
+                createdAt: new Date().toISOString()
+            });
+        } else {
+            // Data is too large, split into chunks
+            const chunks: string[] = [];
+            for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
+                chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
+            }
+            
+            // 1. Write the main document first with metadata
+            await docRef.set({
+                version: 2,
+                createdAt: new Date().toISOString(),
+                totalChunks: chunks.length,
+            });
+
+            // 2. Write chunks in batches (Firestore batch limit is 500 ops, total size limit 10MB)
+            // We batch 5 chunks at a time (approx 4MB) to stay well within 10MB limit per commit.
+            const BATCH_SIZE = 5; 
+            for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+                const batch = db.batch();
+                const currentBatchChunks = chunks.slice(i, i + BATCH_SIZE);
+                
+                currentBatchChunks.forEach((chunkData, indexInBatch) => {
+                    const globalIndex = i + indexInBatch;
+                    const chunkRef = docRef.collection('chunks').doc(globalIndex.toString());
+                    batch.set(chunkRef, { index: globalIndex, data: chunkData });
+                });
+                
+                await batch.commit();
+            }
+        }
+        
+        // Use window.location.origin + pathname to avoid stacking hashes
+        const baseUrl = window.location.origin + window.location.pathname;
+        const url = `${baseUrl}#sharedCanvas=${docRef.id}`;
+        
+        setShareableLink(url);
     } catch (error) {
         console.error("Failed to generate share link with Firebase:", error);
         setShareableLink('ERROR: Could not generate share link. Check console for details.');
     } finally {
         setIsGeneratingLink(false);
     }
-  };
-
-  const handleOpenLoadModal = async () => {
-    await fetchSavesList();
-    setIsLoadModalOpen(true);
   };
 
   const handleSave = async () => {
@@ -877,7 +1042,7 @@ const App: React.FC = () => {
     setStatusMessage(null);
     try {
       const currentList = await fetchSavesList();
-      let saveId = uuidv4();
+      let saveId = generateId();
       let isOverwriting = false;
 
       const existingSave = currentList.find(s => s.name === saveName);
@@ -1132,18 +1297,23 @@ const App: React.FC = () => {
             <button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
                 <Icon name="undo" className="w-5 h-5"/>
             </button>
-            <button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+            <button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
                 <Icon name="redo" className="w-5 h-5"/>
             </button>
             <button onClick={() => handleEnterPresentation(singleSelectedItem as ImageItem)} disabled={!canPresent} title="Present Page" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
                 <Icon name="present" className="w-5 h-5"/>
             </button>
-            <button onClick={handleNewCanvas} disabled={items.length === 0} title="New Canvas" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
+            <button onClick={handleNewCanvas} disabled={items.length === 0} title="New Canvas (Ctrl+N)" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors">
                 <Icon name="new-canvas" className="w-5 h-5"/>
             </button>
-            <button onClick={() => setIsChecklistVisible(prev => !prev)} title="Checklist" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 transition-colors">
-                <Icon name="checklist" className="w-5 h-5"/>
-            </button>
+            <div className="relative flex items-center">
+              <button onClick={() => setIsChecklistVisible(prev => !prev)} title="Checklist" className="flex items-center space-x-2 px-3 py-2 text-sm bg-white text-gray-700 rounded-lg shadow-sm border border-gray-300 hover:bg-gray-50 transition-colors">
+                  <Icon name="checklist" className="w-5 h-5"/>
+              </button>
+              <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 text-sm text-gray-500 transition-opacity duration-500 whitespace-nowrap pointer-events-none" style={{ opacity: autoSaveOpacity }}>
+                {autoSaveMessage.current}
+              </div>
+            </div>
           </div>
           {/* Centered Title */}
           <div className="flex items-center space-x-2 justify-center">
@@ -1164,9 +1334,6 @@ const App: React.FC = () => {
 
           {/* Right Controls */}
           <div className="flex items-center space-x-2 justify-end">
-            <div className="text-sm text-gray-500 transition-opacity duration-500" style={{ opacity: autoSaveOpacity }}>
-              {autoSaveMessage.current}
-            </div>
             {statusMessage && (
               <div className={`hidden lg:block text-sm px-3 py-1 rounded-md transition-opacity duration-300 ${statusMessage.type === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                 {statusMessage.text}
@@ -1185,10 +1352,10 @@ const App: React.FC = () => {
               <Icon name="trash" />
             </button>
             <div className="w-px h-6 bg-gray-300"></div>
-            <button onClick={handleOpenSaveModal} disabled={!!isProcessingCloud} className="p-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors" title="Save to Cloud">
+            <button onClick={handleOpenSaveModal} disabled={!!isProcessingCloud} className="p-2 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 disabled:bg-green-300 disabled:cursor-not-allowed transition-colors" title="Save to Cloud (Ctrl+S)">
                 <Icon name="cloud-upload" />
             </button>
-            <button onClick={handleOpenLoadModal} disabled={!!isProcessingCloud} className="p-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors" title="Load from Cloud">
+            <button onClick={handleOpenLoadModal} disabled={!!isProcessingCloud} className="p-2 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed transition-colors" title="Load from Cloud (Ctrl+L)">
                 <Icon name="cloud-download" />
             </button>
             <button onClick={handleOpenShareModal} disabled={items.length === 0} className="p-2 bg-purple-600 text-white rounded-lg shadow-md hover:bg-purple-700 disabled:bg-purple-300 disabled:cursor-not-allowed transition-colors" title="Share Canvas">
@@ -1419,38 +1586,34 @@ const App: React.FC = () => {
                                         navigator.clipboard.writeText(shareableLink);
                                         setStatusMessage({ text: 'Link copied to clipboard!', type: 'success' });
                                     }}
-                                    className="relative -ml-px inline-flex items-center space-x-2 rounded-r-md border border-gray-300 bg-gray-50 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                    className="relative -ml-px inline-flex items-center space-x-2 rounded-r-md border border-gray-300 bg-gray-50 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
                                 >
-                                    <Icon name="copy" />
+                                    <Icon name="copy" className="h-5 w-5 text-gray-400" />
+                                    <span>Copy</span>
                                 </button>
                             </div>
-                            {shareableLink.startsWith('ERROR:') && <p className="mt-2 text-sm text-red-600">{shareableLink}</p>}
                         </div>
                     ) : (
-                        <button
-                            type="button"
-                            onClick={handleGenerateShareLink}
-                            className="inline-flex w-full justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-base font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 sm:text-sm"
-                        >
-                            Generate Link
-                        </button>
+                        <div className="text-center">
+                            <p className="text-sm text-gray-600 mb-4">Click the button below to generate a unique link to share this canvas. Anyone with the link will be able to view and load it.</p>
+                            <button
+                                type="button"
+                                onClick={handleGenerateShareLink}
+                                className="inline-flex items-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                            >
+                                Generate Share Link
+                            </button>
+                        </div>
                     )}
                 </div>
             </div>
         </div>
       )}
+      
+      {/* Conditional rendering for tools */}
       {isCalculatorOpen && <Calculator onClose={() => setIsCalculatorOpen(false)} />}
       {isTimerOpen && <Timer onClose={() => setIsTimerOpen(false)} />}
       {isPresenterRaffleOpen && <PresenterRaffle onClose={() => setIsPresenterRaffleOpen(false)} />}
-      <style>{`
-        @keyframes slide-in-right {
-            from { transform: translateX(100%); }
-            to { transform: translateX(0); }
-        }
-        .animate-slide-in-right {
-            animation: slide-in-right 0.3s ease-out forwards;
-        }
-      `}</style>
     </div>
   );
 };
