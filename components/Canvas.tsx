@@ -1,3 +1,4 @@
+
 import React, { useRef, useEffect, useState, useCallback, Fragment } from 'react';
 // import { v4 as uuidv4 } from 'uuid'; // 오류를 유발하는 라이브러리 제거
 import { CanvasItem, Tool, ToolOptions, PathItem, ShapeItem, Transform, TextItem, ShapeType, ImageItem, TagItem, StickerItem, StickerType } from '../types';
@@ -106,6 +107,26 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const tagIconImageRef = useRef<HTMLImageElement | null>(null);
+
+  // Use a ref to keep track of the latest state variables needed in event listeners
+  // This avoids stale closures without re-binding the event listeners on every render
+  const latestStateRef = useRef({
+      transform,
+      isPresentationMode,
+      presentationFitTransform,
+      items,
+      selectedItemIds
+  });
+
+  useEffect(() => {
+      latestStateRef.current = {
+          transform,
+          isPresentationMode,
+          presentationFitTransform,
+          items,
+          selectedItemIds
+      };
+  }, [transform, isPresentationMode, presentationFitTransform, items, selectedItemIds]);
 
   const [isDrawing, setIsDrawing] = useState(false); // Drawing, dragging, or panning
   const [currentItem, setCurrentItem] = useState<CanvasItem | null>(null);
@@ -1046,25 +1067,28 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
       }
   }, [editingText.item, getCanvasContext, transform.scale]);
   
-  const zoomAtPoint = (factor: number, x: number, y: number) => {
-    let newScale = transform.scale * factor;
+  const zoomAtPoint = useCallback((factor: number, x: number, y: number) => {
+      setTransform(prev => {
+          const { isPresentationMode, presentationFitTransform } = latestStateRef.current;
+          let newScale = prev.scale * factor;
 
-    if (isPresentationMode && presentationFitTransform) {
-      if (factor < 1 && newScale < presentationFitTransform.scale) {
-        newScale = presentationFitTransform.scale;
-      }
-    }
-    
-    newScale = Math.max(0.1, Math.min(newScale, 10));
-    
-    if (newScale === transform.scale) return;
+          if (isPresentationMode && presentationFitTransform) {
+              if (factor < 1 && newScale < presentationFitTransform.scale) {
+                  newScale = presentationFitTransform.scale;
+              }
+          }
+          
+          newScale = Math.max(0.1, Math.min(newScale, 10));
+          
+          if (newScale === prev.scale) return prev;
 
-    const worldX = (x - transform.x) / transform.scale;
-    const worldY = (y - transform.y) / transform.scale;
-    const newX = x - worldX * newScale;
-    const newY = y - worldY * newScale;
-    setTransform({ scale: newScale, x: newX, y: newY });
-  }
+          const worldX = (x - prev.x) / prev.scale;
+          const worldY = (y - prev.y) / prev.scale;
+          const newX = x - worldX * newScale;
+          const newY = y - worldY * newScale;
+          return { scale: newScale, x: newX, y: newY };
+      });
+  }, [setTransform]);
 
   const handleZoomIn = () => zoomAtPoint(1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
   const handleZoomOut = () => zoomAtPoint(1 / 1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
@@ -1090,7 +1114,10 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
     const handleKeyDown = (e: KeyboardEvent) => { 
+        const { selectedItemIds, items } = latestStateRef.current;
+
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
             e.preventDefault();
             undo();
@@ -1106,7 +1133,23 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
            setSelectedItemIds([]);
        }
     };
-    const handleWheel = (e: WheelEvent) => { e.preventDefault(); const { x, y } = getMousePos(e); zoomAtPoint(e.deltaY < 0 ? 1.1 : 1 / 1.1, x, y); };
+    
+    const handleWheel = (e: WheelEvent) => { 
+        e.preventDefault(); 
+        const { x, y } = getMousePos(e); 
+        
+        if (e.ctrlKey) {
+             const zoomFactor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+             zoomAtPoint(zoomFactor, x, y);
+        } else {
+             // Implement Panning for non-Ctrl wheel events
+             setTransform(prev => ({
+                 ...prev,
+                 x: prev.x - e.deltaX,
+                 y: prev.y - e.deltaY
+             }));
+        }
+    };
 
     window.addEventListener('keydown', handleKeyDown);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
@@ -1114,7 +1157,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
       window.removeEventListener('keydown', handleKeyDown);
       canvas.removeEventListener('wheel', handleWheel);
     };
-  }, [undo, redo, selectedItemIds, setItems, setSelectedItemIds]); 
+  }, [undo, redo, setItems, setSelectedItemIds, zoomAtPoint]); 
   
   useEffect(() => {
     if (editingText.item && textInputRef.current) {
