@@ -21,9 +21,27 @@ interface CanvasProps {
   onEnterPresentation: (item: ImageItem) => void;
   isPresentationMode: boolean;
   presentationFitTransform: Transform | null;
+  gridOpacity: number;
+  setGridOpacity: (val: number) => void;
 }
 
 const TAG_ICON_SIZE = 32; // in world units
+
+// Helper functions for touch geometry
+const getTouchDistance = (touches: React.TouchList) => {
+  const t1 = touches[0];
+  const t2 = touches[1];
+  return Math.sqrt(Math.pow(t2.clientX - t1.clientX, 2) + Math.pow(t2.clientY - t1.clientY, 2));
+};
+
+const getTouchMidpoint = (touches: React.TouchList, rect: DOMRect) => {
+  const t1 = touches[0];
+  const t2 = touches[1];
+  return {
+    x: (t1.clientX + t2.clientX) / 2 - rect.left,
+    y: (t1.clientY + t2.clientY) / 2 - rect.top
+  };
+};
 
 // 안전한 ID 생성 함수 (uuid 라이브러리 대체)
 const generateId = () => {
@@ -34,6 +52,17 @@ const generateId = () => {
     var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
     return v.toString(16);
   });
+};
+
+// Helper to check if a color is dark (to set grid color)
+const isDarkColor = (hex: string): boolean => {
+    const c = hex.substring(1); // strip #
+    const rgb = parseInt(c, 16);   // convert rrggbb to decimal
+    const r = (rgb >> 16) & 0xff;  // extract red
+    const g = (rgb >>  8) & 0xff;  // extract green
+    const b = (rgb >>  0) & 0xff;  // extract blue
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b; // per ITU-R BT.709
+    return luma < 128;
 };
 
 // Duplicating SVGs here to avoid creating new files and to keep component logic contained.
@@ -103,7 +132,7 @@ const lineSegmentIntersectsAABB = (p1: {x: number, y: number}, p2: {x: number, y
     return false;
 };
 
-export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, toolOptions, transform, setTransform, selectedItemIds, setSelectedItemIds, undo, redo, backgroundColor, setBackgroundColor, backgroundColors, onEnterPresentation, isPresentationMode, presentationFitTransform }) => {
+export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, toolOptions, transform, setTransform, selectedItemIds, setSelectedItemIds, undo, redo, backgroundColor, setBackgroundColor, backgroundColors, onEnterPresentation, isPresentationMode, presentationFitTransform, gridOpacity, setGridOpacity }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const tagIconImageRef = useRef<HTMLImageElement | null>(null);
@@ -165,11 +194,35 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   const velocityRef = useRef({ x: 0, y: 0 });
   const animationFrameRef = useRef<number | null>(null);
   const lastMoveTimeRef = useRef<number | null>(null);
+  
+  // Refs for pinch-to-zoom
   const pinchStartRef = useRef<{
     distance: number;
     transform: Transform;
     midPointScreen: { x: number; y: number };
   } | null>(null);
+  
+  // New state for Grid Slider visibility with delay
+  const [showGridSlider, setShowGridSlider] = useState(false);
+  const gridSliderTimeoutRef = useRef<number | null>(null);
+
+  const handleGridMouseEnter = () => {
+    if (gridSliderTimeoutRef.current) {
+      clearTimeout(gridSliderTimeoutRef.current);
+      gridSliderTimeoutRef.current = null;
+    }
+    setShowGridSlider(true);
+  };
+
+  const handleGridMouseLeave = () => {
+    gridSliderTimeoutRef.current = window.setTimeout(() => {
+      setShowGridSlider(false);
+    }, 300);
+  };
+  
+  const handleResetZoom = () => {
+      setTransform(prev => ({ ...prev, scale: 1 }));
+  };
 
   const getCanvasContext = useCallback(() => canvasRef.current?.getContext('2d'), []);
 
@@ -315,6 +368,46 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     }
   }, [editingText.item]);
 
+  const drawGrid = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
+    if (gridOpacity <= 0) return;
+
+    const gridSize = 50;
+    const startX = -transform.x / transform.scale;
+    const startY = -transform.y / transform.scale;
+    const endX = (width - transform.x) / transform.scale;
+    const endY = (height - transform.y) / transform.scale;
+
+    // Calculate the first line to draw that is visible
+    const firstLineX = Math.floor(startX / gridSize) * gridSize;
+    const firstLineY = Math.floor(startY / gridSize) * gridSize;
+
+    ctx.save();
+    
+    // Adjust grid color based on background color
+    const isDark = isDarkColor(backgroundColor);
+    ctx.strokeStyle = isDark ? `rgba(255, 255, 255, ${gridOpacity})` : `rgba(0, 0, 0, ${gridOpacity})`;
+    
+    // Ensure line width remains constant regardless of zoom
+    ctx.lineWidth = 1 / transform.scale;
+
+    ctx.beginPath();
+
+    // Vertical lines
+    for (let x = firstLineX; x <= endX; x += gridSize) {
+        ctx.moveTo(x, startY);
+        ctx.lineTo(x, endY);
+    }
+
+    // Horizontal lines
+    for (let y = firstLineY; y <= endY; y += gridSize) {
+        ctx.moveTo(startX, y);
+        ctx.lineTo(endX, y);
+    }
+
+    ctx.stroke();
+    ctx.restore();
+  };
+
   const drawAll = useCallback(() => {
     const ctx = getCanvasContext();
     const canvas = canvasRef.current;
@@ -322,8 +415,13 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
 
     ctx.save();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Transform coordinate system
     ctx.translate(transform.x, transform.y);
     ctx.scale(transform.scale, transform.scale);
+    
+    // Draw Grid
+    drawGrid(ctx, canvas.width, canvas.height);
 
     const visibleItems = items.filter(item => item.visible && !erasedDuringDraw.has(item.id));
     const sortedItems = [...visibleItems].sort((a, b) => a.zIndex - b.zIndex);
@@ -395,7 +493,7 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     }
     
     ctx.restore();
-  }, [items, currentItem, getCanvasContext, drawItem, transform, selectedItemIds, draggedState, resizingItem, erasedDuringDraw, marquee, eraserPath]);
+  }, [items, currentItem, getCanvasContext, drawItem, transform, selectedItemIds, draggedState, resizingItem, erasedDuringDraw, marquee, eraserPath, gridOpacity, backgroundColor]);
   
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -498,6 +596,24 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
     if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
         animationFrameRef.current = null;
+    }
+    
+    // Check for multi-touch (Pinch start)
+    if ('touches' in e && e.touches.length === 2) {
+        const rect = canvasRef.current!.getBoundingClientRect();
+        pinchStartRef.current = {
+            distance: getTouchDistance(e.touches),
+            transform: { ...transform },
+            midPointScreen: getTouchMidpoint(e.touches, rect)
+        };
+        // Cancel any single-finger actions
+        setIsDrawing(false);
+        setDraggedState(null);
+        setCurrentItem(null);
+        setEraserPath(null);
+        setMarquee(null);
+        setResizingItem(null);
+        return;
     }
     
     if ('button' in e && e.button !== 0) return;
@@ -653,6 +769,55 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   const handlePointerMove = (e: React.MouseEvent | React.TouchEvent) => {
     const canvas = canvasRef.current;
     if (!canvas || editingText.item) return;
+
+    // Check for multi-touch (Pinch move)
+    if ('touches' in e && e.touches.length === 2) {
+        e.preventDefault(); // Prevent browser zoom
+        if (!pinchStartRef.current) {
+             const rect = canvasRef.current!.getBoundingClientRect();
+             pinchStartRef.current = {
+                distance: getTouchDistance(e.touches),
+                transform: { ...transform },
+                midPointScreen: getTouchMidpoint(e.touches, rect)
+             };
+             return;
+        }
+
+        const rect = canvasRef.current!.getBoundingClientRect();
+        const newDistance = getTouchDistance(e.touches);
+        const newMidPoint = getTouchMidpoint(e.touches, rect);
+        
+        const oldDistance = pinchStartRef.current.distance;
+        const oldMidPoint = pinchStartRef.current.midPointScreen;
+        
+        if (oldDistance > 0) {
+             const scaleRatio = newDistance / oldDistance;
+             
+             setTransform(prev => {
+                const newScale = Math.max(0.1, Math.min(prev.scale * scaleRatio, 10));
+                // Incremental update to keep the point under the fingers stable
+                // Effective scale ratio based on previous frame's scale
+                const effectiveScaleRatio = newScale / prev.scale;
+
+                const newX = newMidPoint.x - (oldMidPoint.x - prev.x) * effectiveScaleRatio;
+                const newY = newMidPoint.y - (oldMidPoint.y - prev.y) * effectiveScaleRatio;
+
+                return {
+                    scale: newScale,
+                    x: newX,
+                    y: newY
+                };
+             });
+        }
+
+        // Update ref for next frame
+        pinchStartRef.current = {
+            distance: newDistance,
+            transform: { ...transform }, 
+            midPointScreen: newMidPoint
+        };
+        return;
+    }
 
     if (!isDrawing) {
         const isPanActive = isPanningMode || selectedTool === 'hand';
@@ -813,8 +978,23 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
   };
 
   const handlePointerUp = (e: React.MouseEvent | React.TouchEvent) => {
+    // Check pinch end
+    if (pinchStartRef.current && (!('touches' in e) || e.touches.length < 2)) {
+        pinchStartRef.current = null;
+        // Don't trigger other up logic immediately after zoom
+        return;
+    }
+
     const wasPanning = isDrawing && (isPanningMode || selectedTool === 'hand');
     
+    // Check for pause before release to stop inertia
+    const PAUSE_THRESHOLD = 100; // ms
+    const timeSinceLastMove = Date.now() - (lastMoveTimeRef.current || 0);
+    
+    if (wasPanning && timeSinceLastMove > PAUSE_THRESHOLD) {
+       velocityRef.current = { x: 0, y: 0 };
+    }
+
     if (selectedTool === 'eraser' && isPartialErasing && eraserPath && eraserPath.length > 1) {
         const ERASE_RADIUS = (toolOptions.strokeWidth / 2) / transform.scale;
         
@@ -963,378 +1143,213 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         if (!canvas) return;
 
         const INERTIA_VELOCITY_THRESHOLD = 5; // pixels per frame
-        const INERTIA_DISTANCE_THRESHOLD = canvas.width / 2; 
+        const INERTIA_FRICTION = 0.95;
 
-        const velocityMagnitude = Math.sqrt(velocityRef.current.x ** 2 + velocityRef.current.y ** 2);
-        
-        const endPos = getMousePos(e);
-        const startPos = panStartPosRef.current || endPos;
-        const panDistance = Math.sqrt((endPos.x - startPos.x) ** 2 + (endPos.y - startPos.y) ** 2);
-
-        panStartPosRef.current = null;
-
-        if (velocityMagnitude > INERTIA_VELOCITY_THRESHOLD && panDistance > INERTIA_DISTANCE_THRESHOLD) {
-            const inertiaLoop = () => {
-                const FRICTION = 0.95;
-                const MIN_VELOCITY = 0.1;
-
-                if (Math.abs(velocityRef.current.x) > MIN_VELOCITY || Math.abs(velocityRef.current.y) > MIN_VELOCITY) {
-                    setTransform(prev => ({
-                        ...prev,
-                        x: prev.x + velocityRef.current.x,
-                        y: prev.y + velocityRef.current.y
-                    }));
-                    velocityRef.current.x *= FRICTION;
-                    velocityRef.current.y *= FRICTION;
-                    animationFrameRef.current = requestAnimationFrame(inertiaLoop);
+        if (Math.abs(velocityRef.current.x) > INERTIA_VELOCITY_THRESHOLD || Math.abs(velocityRef.current.y) > INERTIA_VELOCITY_THRESHOLD) {
+            const step = () => {
+                if (!canvasRef.current) return;
+                
+                velocityRef.current.x *= INERTIA_FRICTION;
+                velocityRef.current.y *= INERTIA_FRICTION;
+                
+                setTransform(prev => ({
+                    ...prev,
+                    x: prev.x + velocityRef.current.x,
+                    y: prev.y + velocityRef.current.y
+                }));
+                
+                if (Math.abs(velocityRef.current.x) > 0.5 || Math.abs(velocityRef.current.y) > 0.5) {
+                    animationFrameRef.current = requestAnimationFrame(step);
                 } else {
                     velocityRef.current = { x: 0, y: 0 };
                     animationFrameRef.current = null;
                 }
             };
-
-            if (animationFrameRef.current) {
-                cancelAnimationFrame(animationFrameRef.current);
-            }
-            animationFrameRef.current = requestAnimationFrame(inertiaLoop);
-        } else {
-            velocityRef.current = { x: 0, y: 0 };
-            if (animationFrameRef.current) {
-                cancelAnimationFrame(animationFrameRef.current);
-            }
+            animationFrameRef.current = requestAnimationFrame(step);
         }
     }
   };
 
-  const handleDoubleClick = (e: React.MouseEvent) => {
-    if (selectedTool !== 'select') return;
-    const { x, y } = getTransformedMousePos(e);
-    const item = getItemAtPos(x, y);
-    if (item) {
-        if (item.type === 'text') {
-            setEditingText({ item, isNew: false });
-        } else if (item.type === 'image' && item.isPdfPage) {
-            onEnterPresentation(item);
-        }
-    }
-  };
+  // Add Zoom support via Wheel
+  const handleWheel = (e: React.WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+        // Prevent default browser zoom if possible (requires passive: false in real listener)
+        // For React onWheel, we handle logic here.
+        
+        // However, React event handlers are passive by default.
+        // We handle the visual zoom update:
+        const { x: mouseX, y: mouseY } = getMousePos(e);
+        const delta = -e.deltaY;
+        const zoomFactor = 0.001;
+        const newScale = transform.scale * (1 + delta * zoomFactor);
+        const clampedScale = Math.max(0.1, Math.min(newScale, 10));
+        
+        const scaleRatio = clampedScale / transform.scale;
+        const newX = mouseX - (mouseX - transform.x) * scaleRatio;
+        const newY = mouseY - (mouseY - transform.y) * scaleRatio;
 
-  const handleTextInputBlur = () => {
-    if (!editingText.item || !textInputRef.current) return;
-    
-    const text = textInputRef.current.value;
-    const currentEditingItem = editingText.item;
-    const isNew = editingText.isNew;
-
-    setEditingText({ item: null, isNew: false });
-
-    const ctx = getCanvasContext();
-    if (!ctx) return;
-    
-    const { width, height } = measureMultilineText(ctx, { ...currentEditingItem, text });
-    const finalItem: TextItem = { ...currentEditingItem, text, width, height };
-
-    if (isNew) {
-      if (text.trim() !== '') {
-        setItems(prev => {
-            const maxZIndex = prev.length > 0 ? Math.max(...prev.map(i => i.zIndex)) : -1;
-            const itemWithZIndex = { ...finalItem, zIndex: maxZIndex + 1 };
-            return [...prev, itemWithZIndex];
-        });
-      }
+        setTransform({ scale: clampedScale, x: newX, y: newY });
     } else {
-      setItems(prev => prev.map(i => i.id === finalItem.id ? finalItem : i));
+        // Pan
+        setTransform(prev => ({
+            ...prev,
+            x: prev.x - e.deltaX,
+            y: prev.y - e.deltaY
+        }));
     }
   };
-
-  const handleTextInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      const textarea = e.target;
-      textarea.style.height = 'auto'; // Reset height to shrink if needed
-      textarea.style.height = `${textarea.scrollHeight}px`;
-
-      const ctx = getCanvasContext();
-      if (ctx && editingText.item) {
-          const tempItem = { ...editingText.item, text: textarea.value };
-          const { width } = measureMultilineText(ctx, tempItem);
-          
-          // Add a buffer for the cursor to prevent premature wrapping
-          const buffer = editingText.item.fontSize;
-          // Set a minimum width to prevent the box from becoming too small
-          const minWidth = Math.max(buffer * 2, 40);
-          const newWidth = width + buffer;
-
-          textarea.style.width = `${Math.max(newWidth, minWidth) * transform.scale}px`;
-      }
-  }, [editingText.item, getCanvasContext, transform.scale]);
   
-  const zoomAtPoint = useCallback((factor: number, x: number, y: number) => {
-      setTransform(prev => {
-          const { isPresentationMode, presentationFitTransform } = latestStateRef.current;
-          let newScale = prev.scale * factor;
-
-          if (isPresentationMode && presentationFitTransform) {
-              if (factor < 1 && newScale < presentationFitTransform.scale) {
-                  newScale = presentationFitTransform.scale;
-              }
-          }
-          
-          newScale = Math.max(0.1, Math.min(newScale, 10));
-          
-          if (newScale === prev.scale) return prev;
-
-          const worldX = (x - prev.x) / prev.scale;
-          const worldY = (y - prev.y) / prev.scale;
-          const newX = x - worldX * newScale;
-          const newY = y - worldY * newScale;
-          return { scale: newScale, x: newX, y: newY };
-      });
-  }, [setTransform]);
-
-  const handleZoomIn = () => zoomAtPoint(1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
-  const handleZoomOut = () => zoomAtPoint(1 / 1.2, canvasRef.current!.width / 2, canvasRef.current!.height / 2);
-  const handleResetZoom = () => setTransform({ scale: 1, x: 0, y: 0 });
-
-  const handleBackgroundColorCycle = () => {
-    const currentIndex = backgroundColors.findIndex(bg => bg.color === backgroundColor);
-    if (currentIndex === -1) { // Fallback if current color not found
-        setBackgroundColor(backgroundColors[0]?.color || '#F3F4F6');
-        return;
-    }
-    const nextIndex = (currentIndex + 1) % backgroundColors.length;
-    setBackgroundColor(backgroundColors[nextIndex].color);
-  };
-  
-  const currentBgIndex = backgroundColors.findIndex(bg => bg.color === backgroundColor);
-  const nextBgInfo = backgroundColors.length > 0 && currentBgIndex !== -1
-    ? backgroundColors[(currentBgIndex + 1) % backgroundColors.length] 
-    : { name: 'N/A' };
-  const backgroundButtonTitle = `Change Background (Next: ${nextBgInfo.name})`;
-
-
+  // Prevent default browser zoom behavior
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => { 
-        const { selectedItemIds, items } = latestStateRef.current;
-
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-            e.preventDefault();
-            undo();
-        } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') {
-            e.preventDefault();
-            redo();
-        } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItemIds.length > 0) {
-            if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
-               return;
-           }
-           e.preventDefault();
-           setItems(prev => prev.filter(item => !selectedItemIds.includes(item.id)));
-           setSelectedItemIds([]);
-       }
-    };
-    
-    const handleWheel = (e: WheelEvent) => { 
-        e.preventDefault(); 
-        const { x, y } = getMousePos(e); 
-        
-        if (e.ctrlKey) {
-             const zoomFactor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-             zoomAtPoint(zoomFactor, x, y);
-        } else {
-             // Implement Panning for non-Ctrl wheel events
-             setTransform(prev => ({
-                 ...prev,
-                 x: prev.x - e.deltaX,
-                 y: prev.y - e.deltaY
-             }));
-        }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    canvas.addEventListener('wheel', handleWheel, { passive: false });
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      canvas.removeEventListener('wheel', handleWheel);
-    };
-  }, [undo, redo, setItems, setSelectedItemIds, zoomAtPoint]); 
-  
-  useEffect(() => {
-    if (editingText.item && textInputRef.current) {
-        const textarea = textInputRef.current;
-        textarea.value = editingText.item.text;
-        textarea.focus();
-        textarea.select();
-        
-        // Trigger resize calculation to set the initial size correctly
-        handleTextInputChange({ target: textarea } as React.ChangeEvent<HTMLTextAreaElement>);
-    }
-  }, [editingText.item, handleTextInputChange]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas) {
-      const isPanActive = isPanningMode || selectedTool === 'hand';
-      if (isPanActive) {
-        canvas.style.cursor = isDrawing ? 'grabbing' : 'grab';
-        return;
-      }
-      if (isDrawing) {
-        if (draggedState) canvas.style.cursor = 'grabbing';
-        else if (resizingItem) {
-          const handle = resizingItem.handle;
-          canvas.style.cursor = (handle === 'top-left' || handle === 'bottom-right') ? 'nwse-resize' : 'nesw-resize';
-        }
-        return;
-      }
+      const canvas = canvasRef.current;
+      if (!canvas) return;
       
-      switch (selectedTool) {
-        case 'pen': case 'highlighter': case 'rectangle': case 'circle': case 'triangle': case 'pentagon': canvas.style.cursor = 'crosshair'; break;
-        case 'text': canvas.style.cursor = 'text'; break;
-        case 'tag': canvas.style.cursor = 'copy'; break;
-        case 'sticker': canvas.style.cursor = 'copy'; break;
-        case 'eraser': canvas.style.cursor = 'cell'; break;
-        case 'select': default: canvas.style.cursor = 'default'; break;
-      }
-    }
-  }, [selectedTool, isPanningMode, isDrawing, draggedState, resizingItem]);
+      const preventDefault = (e: WheelEvent) => {
+          if (e.ctrlKey || e.metaKey) e.preventDefault();
+      };
+      
+      canvas.addEventListener('wheel', preventDefault, { passive: false });
+      return () => canvas.removeEventListener('wheel', preventDefault);
+  }, []);
 
-  useEffect(drawAll, [drawAll, imagesLoaded]);
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    e.preventDefault();
-    if (e.touches.length === 2) {
-        setIsDrawing(false);
-        setCurrentItem(null);
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const distance = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const midPointScreen = {
-            x: (t0.clientX + t1.clientX) / 2,
-            y: (t0.clientY + t1.clientY) / 2,
-        };
-        pinchStartRef.current = { distance, transform, midPointScreen };
-        return;
+  const handleTextEditBlur = () => {
+    if (editingText.item) {
+        const text = textInputRef.current?.value.trim();
+        if (text) {
+            const ctx = getCanvasContext();
+            if (ctx) {
+                 const { width, height } = measureMultilineText(ctx, { ...editingText.item, text });
+                 const updatedItem = { ...editingText.item, text, width, height };
+                 if (editingText.isNew) {
+                     setItems(prev => {
+                         const maxZIndex = prev.length > 0 ? Math.max(...prev.map(i => i.zIndex)) : -1;
+                         return [...prev, { ...updatedItem, zIndex: maxZIndex + 1 }];
+                     });
+                 } else {
+                     setItems(prev => prev.map(i => i.id === updatedItem.id ? updatedItem : i));
+                 }
+            }
+        }
     }
-    handlePointerDown(e);
+    setEditingText({ item: null, isNew: false });
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    e.preventDefault();
-    if (e.touches.length === 2 && pinchStartRef.current) {
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const newDistance = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const { distance: initialDistance, transform: initialTransform } = pinchStartRef.current;
-        const scaleFactor = newDistance / initialDistance;
-        let newScale = initialTransform.scale * scaleFactor;
-        newScale = Math.max(0.1, Math.min(newScale, 10)); // Clamp scale
-
-        const rect = canvasRef.current!.getBoundingClientRect();
-        const initialMidPointCanvas = {
-            x: pinchStartRef.current.midPointScreen.x - rect.left,
-            y: pinchStartRef.current.midPointScreen.y - rect.top,
-        };
-
-        const worldX = (initialMidPointCanvas.x - initialTransform.x) / initialTransform.scale;
-        const worldY = (initialMidPointCanvas.y - initialTransform.y) / initialTransform.scale;
-        
-        const newX = initialMidPointCanvas.x - worldX * newScale;
-        const newY = initialMidPointCanvas.y - worldY * newScale;
-        
-        setTransform({ scale: newScale, x: newX, y: newY });
-        return;
+  const handleTextEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Escape') {
+        setEditingText({ item: null, isNew: false });
     }
-    handlePointerMove(e);
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    e.preventDefault();
-    if (pinchStartRef.current) {
-        pinchStartRef.current = null;
+    // Allow Shift+Enter for new lines, but Enter (without shift) could confirm if desired.
+    // For now, let's just rely on click-away (blur) or simple standard behavior.
+    // If we want Enter to finish editing:
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleTextEditBlur();
     }
-    handlePointerUp(e);
   };
 
   return (
-    <Fragment>
-      <canvas
-        ref={canvasRef}
-        onMouseDown={handlePointerDown}
-        onMouseMove={handlePointerMove}
-        onMouseUp={handlePointerUp}
-        onMouseLeave={handlePointerUp}
-        onDoubleClick={handleDoubleClick}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        style={{ backgroundColor, touchAction: 'none' }}
-        className="w-full h-full"
-      />
-
-      {editingText.item && (
-        <textarea
-          ref={textInputRef}
-          onBlur={handleTextInputBlur}
-          onChange={handleTextInputChange}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              handleTextInputBlur();
-            }
-          }}
-          style={{
-            position: 'absolute',
-            left: `${editingText.item.x * transform.scale + transform.x}px`,
-            top: `${editingText.item.y * transform.scale + transform.y}px`,
-            fontSize: `${editingText.item.fontSize * transform.scale}px`,
-            lineHeight: 1.2,
-            fontFamily: editingText.item.fontFamily,
-            color: editingText.item.color,
-            fontWeight: editingText.item.isBold ? 'bold' : 'normal',
-            fontStyle: editingText.item.isItalic ? 'italic' : 'normal',
-            border: '1px dashed #3B82F6',
-            outline: 'none',
-            padding: '0',
-            margin: '0',
-            background: 'transparent',
-            resize: 'none',
-            overflow: 'hidden',
-            whiteSpace: 'pre-wrap',
-            zIndex: 1000,
-          }}
+    <>
+        <canvas
+            ref={canvasRef}
+            onMouseDown={handlePointerDown}
+            onMouseMove={handlePointerMove}
+            onMouseUp={handlePointerUp}
+            onMouseLeave={handlePointerUp}
+            onWheel={handleWheel}
+            onTouchStart={handlePointerDown}
+            onTouchMove={handlePointerMove}
+            onTouchEnd={handlePointerUp}
+            style={{ touchAction: 'none', backgroundColor }}
+            className="absolute top-0 left-0 w-full h-full touch-none"
         />
-      )}
+        {editingText.item && (
+             <textarea
+                ref={textInputRef}
+                defaultValue={editingText.item.text}
+                onBlur={handleTextEditBlur}
+                onKeyDown={handleTextEditKeyDown}
+                style={{
+                    position: 'absolute',
+                    left: (editingText.item.x * transform.scale + transform.x) + 'px',
+                    top: (editingText.item.y * transform.scale + transform.y) + 'px',
+                    fontSize: (editingText.item.fontSize * transform.scale) + 'px',
+                    fontFamily: editingText.item.fontFamily,
+                    fontWeight: editingText.item.isBold ? 'bold' : 'normal',
+                    fontStyle: editingText.item.isItalic ? 'italic' : 'normal',
+                    color: editingText.item.color,
+                    background: 'rgba(255, 255, 255, 0.8)',
+                    border: '1px dashed #3B82F6',
+                    outline: 'none',
+                    padding: '0',
+                    margin: '0',
+                    resize: 'none',
+                    overflow: 'hidden',
+                    whiteSpace: 'pre',
+                    zIndex: 100,
+                    minWidth: '50px',
+                    minHeight: (editingText.item.fontSize * transform.scale * 1.2) + 'px'
+                }}
+                autoFocus
+             />
+        )}
+        
+        {/* Background & Grid Controls */}
+        <div className="absolute bottom-5 right-5 flex flex-col items-end gap-3 z-10 pointer-events-none">
+            
+            {/* Zoom Indicator */}
+            <button 
+                onClick={handleResetZoom}
+                className="bg-white/90 backdrop-blur px-3 py-1.5 rounded-full shadow-md border border-gray-200 text-sm font-semibold text-gray-700 hover:bg-gray-50 pointer-events-auto transition-transform active:scale-95 w-16 flex justify-center"
+                title="Reset Zoom to 100%"
+            >
+                {Math.round(transform.scale * 100)}%
+            </button>
 
-      {/* Zoom and other controls */}
-      {!isPresentationMode && (
-        <>
-          <div className="absolute top-4 right-4 z-10 bg-white/70 backdrop-blur-md rounded-lg shadow-md p-1 flex flex-col space-y-1">
-            <button onClick={handleZoomIn} className="p-2 hover:bg-gray-200 rounded-md" title="Zoom In">
-              <Icon name="zoomIn" />
-            </button>
-            <button onClick={handleZoomOut} className="p-2 hover:bg-gray-200 rounded-md" title="Zoom Out">
-              <Icon name="zoomOut" />
-            </button>
-            <button onClick={handleResetZoom} className="p-2 hover:bg-gray-200 rounded-md" title="Reset Zoom">
-                <div className="text-xs font-bold">1:1</div>
-            </button>
-            <div className="h-px bg-gray-300 mx-1 my-1"></div>
-            <div className="flex items-center justify-center px-1 pt-1 pb-1">
-                <button
-                    title={backgroundButtonTitle}
-                    onClick={handleBackgroundColorCycle}
-                    className={`w-8 h-8 rounded-full border-2 border-white transition-transform transform hover:scale-110 ring-1 ring-gray-400`}
-                    style={{ backgroundColor: backgroundColor }}
-                />
+            {/* Grid Control */}
+            <div 
+                className="relative pointer-events-auto flex items-center justify-end"
+                onMouseEnter={handleGridMouseEnter}
+                onMouseLeave={handleGridMouseLeave}
+            >
+                 {/* Slider Popup */}
+                 <div 
+                    className={`absolute right-12 mr-2 h-10 flex items-center bg-white/90 backdrop-blur px-3 rounded-lg shadow-md border border-gray-200 transition-all duration-200 origin-right ${showGridSlider ? 'opacity-100 scale-100 translate-x-0 visible' : 'opacity-0 scale-95 translate-x-4 invisible'}`}
+                 >
+                    <input 
+                        type="range" 
+                        min="0" 
+                        max="1" 
+                        step="0.05" 
+                        value={gridOpacity} 
+                        onChange={(e) => setGridOpacity(parseFloat(e.target.value))}
+                        className="w-24 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                        title={`Grid Opacity: ${Math.round(gridOpacity * 100)}%`}
+                    />
+                 </div>
+
+                 <button 
+                    className={`w-10 h-10 flex items-center justify-center rounded-full shadow-md transition-colors border-2 ${gridOpacity > 0 ? 'bg-blue-50 border-blue-200 text-blue-600' : 'bg-white border-white text-gray-500 hover:bg-gray-100'}`}
+                    onClick={() => setGridOpacity(gridOpacity > 0 ? 0 : 0.2)}
+                    title="Toggle Grid"
+                 >
+                    <Icon name="grid" className="w-6 h-6" />
+                 </button>
             </div>
-          </div>
 
-          <div className="absolute top-4 left-4 z-10 text-xs text-gray-500 bg-white/50 px-2 py-1 rounded">
-            Zoom: {Math.round(transform.scale * 100)}%
-          </div>
-        </>
-      )}
-    </Fragment>
+            {/* Background Color Toggle */}
+            <button 
+                className="w-10 h-10 rounded-full border-2 border-white shadow-md transition-transform hover:scale-110 ring-1 ring-gray-200 z-10 pointer-events-auto"
+                style={{backgroundColor: backgroundColor}}
+                onClick={() => {
+                    const currentIndex = backgroundColors.findIndex(c => c.color === backgroundColor);
+                    // Handle case where current color is not in the list (default to 0)
+                    const nextIndex = (currentIndex === -1) ? 0 : (currentIndex + 1) % backgroundColors.length;
+                    setBackgroundColor(backgroundColors[nextIndex].color);
+                }}
+                title="Click to toggle background color"
+            />
+        </div>
+    </>
   );
 };

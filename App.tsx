@@ -22,6 +22,10 @@ const ITEMS_STORAGE_KEY = 'pdf-canvas-items';
 const TRANSFORM_STORAGE_KEY = 'pdf-canvas-transform';
 const SAVES_LIST_KEY = 'pdf-canvas-saves-list';
 const BACKGROUND_COLOR_STORAGE_KEY = 'pdf-canvas-background-color';
+const GRID_OPACITY_STORAGE_KEY = 'pdf-canvas-grid-opacity';
+
+// [EDIT HERE] Change this URL to your actual donation link (e.g., Buy Me a Coffee, Ko-fi, PayPal)
+const DONATION_URL = 'https://www.buymeacoffee.com/'; 
 
 const backgroundColors = [
     { name: 'Chalkboard', color: '#3A6B35' },
@@ -198,6 +202,7 @@ const App: React.FC = () => {
 
   const [transform, setTransform] = useState<Transform>({ scale: 1, x: 0, y: 0 });
   const [backgroundColor, setBackgroundColor] = useState<string>('#3A6B35'); // Chalkboard green default
+  const [gridOpacity, setGridOpacity] = useState<number>(0);
 
   const [selectedTool, setSelectedTool] = useState<Tool>('select');
   const [toolOptions, setToolOptions] = useState<ToolOptions>({
@@ -211,7 +216,6 @@ const App: React.FC = () => {
     stickerSize: 64,
   });
   const [isLoadingPdf, setIsLoadingPdf] = useState(false);
-  const [isSavingPdf, setIsSavingPdf] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   
   // Cloud save/load state
@@ -237,6 +241,8 @@ const App: React.FC = () => {
   
   // Auth State
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [isLoginLoading, setIsLoginLoading] = useState(false);
 
   // Refs for keyboard shortcuts
   const previousToolRef = useRef<Tool | null>(null);
@@ -256,17 +262,35 @@ const App: React.FC = () => {
   useEffect(() => {
       const unsubscribe = auth.onAuthStateChanged((user: any) => {
           setCurrentUser(user);
+          setIsAuthReady(true);
+          setIsLoginLoading(false); // Ensure loading stops when auth state resolves
       });
       return () => unsubscribe();
   }, []);
 
   const handleGoogleLogin = async () => {
+      if (isLoginLoading) return;
+      setIsLoginLoading(true);
       try {
           await auth.signInWithPopup(googleProvider);
-          setStatusMessage({ text: 'Logged in successfully!', type: 'success' });
+          // Status message handled by auth state change or below
       } catch (error: any) {
           console.error("Login failed", error);
-          setStatusMessage({ text: `Login failed: ${error.message}`, type: 'error' });
+          setIsLoginLoading(false);
+          
+          let errorMessage = `Login failed: ${error.message}`;
+          
+          // Handle specific Firebase auth errors with user-friendly messages
+          if (error.code === 'auth/unauthorized-domain') {
+              const currentDomain = window.location.hostname;
+              errorMessage = `도메인 미승인 오류: Firebase 콘솔의 Authentication > Settings > Authorized domains에 다음 도메인을 추가해주세요: ${currentDomain}`;
+          } else if (error.code === 'auth/popup-closed-by-user') {
+              errorMessage = "로그인이 취소되었습니다.";
+          } else if (error.code === 'auth/popup-blocked') {
+              errorMessage = "팝업이 차단되었습니다. 브라우저 팝업 차단을 해제하거나, 이 창을 새 탭(전체화면)에서 열어 다시 시도해주세요.";
+          }
+
+          setStatusMessage({ text: errorMessage, type: 'error' }); 
       }
   };
 
@@ -274,10 +298,8 @@ const App: React.FC = () => {
       if (window.confirm('Are you sure you want to log out?')) {
           try {
               await auth.signOut();
-              setStatusMessage({ text: 'Logged out.', type: 'success' });
           } catch (error: any) {
               console.error("Logout failed", error);
-              setStatusMessage({ text: 'Logout failed.', type: 'error' });
           }
       }
   };
@@ -313,8 +335,6 @@ const App: React.FC = () => {
   }, [presentationState.preTransform]);
   
   useEffect(() => {
-    // This effect runs after the component re-renders due to entering presentation mode.
-    // By this time, the header is hidden, and the canvas wrapper has its final, correct height.
     if (presentationState.item && !presentationState.fitHeightTransform) {
       const canvasWrapper = canvasWrapperRef.current;
       if (!canvasWrapper) return;
@@ -322,7 +342,7 @@ const App: React.FC = () => {
       const { clientWidth, clientHeight } = canvasWrapper;
       const { item } = presentationState;
 
-      const padding = 0; // Padding is not used around the presentation item
+      const padding = 0; 
       const effectiveWidth = Math.max(clientWidth - padding * 2, 1);
       const effectiveHeight = Math.max(clientHeight - padding * 2, 1);
       
@@ -337,7 +357,6 @@ const App: React.FC = () => {
       const fitHeightTransform = {
         scale: scaleY,
         x: (clientWidth / 2) - (item.x + item.width / 2) * scaleY,
-        // The core calculation for vertical centering.
         y: (clientHeight / 2) - (item.y + item.height / 2) * scaleY,
       };
       
@@ -345,21 +364,20 @@ const App: React.FC = () => {
       const initialTransform = isVertical ? fitHeightTransform : fitWidthTransform;
       const initialZoomMode = isVertical ? 'fitHeight' : 'fitWidth';
 
-      // Update the presentation state with the correct transforms
       setPresentationState(prev => ({ 
           ...prev, 
           fitHeightTransform, 
           fitWidthTransform, 
           zoomMode: isVertical ? initialZoomMode : null 
       }));
-      // Apply the initial transform to the canvas
       setTransform(initialTransform);
     }
   }, [presentationState.item, presentationState.fitHeightTransform, setTransform]);
 
   useEffect(() => {
     if (statusMessage) {
-      const timer = setTimeout(() => setStatusMessage(null), 3000);
+      const duration = statusMessage.type === 'error' ? 8000 : 3000;
+      const timer = setTimeout(() => setStatusMessage(null), duration);
       return () => clearTimeout(timer);
     }
   }, [statusMessage]);
@@ -375,7 +393,7 @@ const App: React.FC = () => {
   useEffect(() => {
     const processSharedUrl = async () => {
         if (window.location.hash.startsWith('#sharedCanvas=')) {
-            const sharedId = window.location.hash.substring(14); // Remove #sharedCanvas=
+            const sharedId = window.location.hash.substring(14); 
             if (!sharedId) return;
 
             try {
@@ -389,10 +407,8 @@ const App: React.FC = () => {
                         let finalPackedData = '';
                         
                         if (data.packedData) {
-                            // Legacy or small file
                             finalPackedData = data.packedData;
                         } else if (data.totalChunks) {
-                             // Large chunked file
                              setStatusMessage({ text: 'Downloading large canvas...', type: 'success' });
                              const chunksSnapshot = await docRef.collection('chunks').orderBy('index').get();
                              chunksSnapshot.forEach((chunkDoc: any) => {
@@ -413,7 +429,6 @@ const App: React.FC = () => {
                                 throw new Error("Failed to process shared data.");
                             }
                         } else {
-                            // Fallback for older uncompressed shares (V1)
                             sharedItems = data.items;
                             sharedTransform = data.transform;
                         }
@@ -435,32 +450,43 @@ const App: React.FC = () => {
         }
     };
 
-    const loadCanvasState = async () => {
-        try {
-            const savedItemsData = await loadData<any[]>(ITEMS_STORAGE_KEY);
-            const itemsToLoad = validateAndMigrateItems(savedItemsData, setStatusMessage);
-            resetItemsHistory(itemsToLoad);
+    // Only load canvas data if authenticated
+    if (currentUser) {
+        const loadCanvasState = async () => {
+            try {
+                const savedItemsData = await loadData<any[]>(ITEMS_STORAGE_KEY);
+                const itemsToLoad = validateAndMigrateItems(savedItemsData, setStatusMessage);
+                resetItemsHistory(itemsToLoad);
 
-            const savedTransform = await loadData<Transform>(TRANSFORM_STORAGE_KEY);
-            if (savedTransform) {
-                setTransform(savedTransform);
-            }
-            const savedBackgroundColor = await loadData<string>(BACKGROUND_COLOR_STORAGE_KEY);
-            if (savedBackgroundColor) {
-                setBackgroundColor(savedBackgroundColor);
-            }
-        } catch (error) {
-            console.error("Failed to load canvas items from IndexedDB:", error);
-        } finally {
-            setIsLoadedFromDB(true);
-            await processSharedUrl();
-        }
-    };
-    loadCanvasState();
-  }, [resetItemsHistory]);
+                const savedTransform = await loadData<Transform>(TRANSFORM_STORAGE_KEY);
+                if (savedTransform) {
+                    setTransform(savedTransform);
+                }
+                const savedBackgroundColor = await loadData<string>(BACKGROUND_COLOR_STORAGE_KEY);
+                if (savedBackgroundColor) {
+                    setBackgroundColor(savedBackgroundColor);
+                }
+                const savedGridOpacity = await loadData<number>(GRID_OPACITY_STORAGE_KEY);
+                if (savedGridOpacity !== null && savedGridOpacity !== undefined) {
+                    setGridOpacity(savedGridOpacity);
+                }
 
-  // Auto-save every minute
+            } catch (error) {
+                console.error("Failed to load canvas items from IndexedDB:", error);
+            } finally {
+                setIsLoadedFromDB(true);
+                await processSharedUrl();
+            }
+        };
+        loadCanvasState();
+    }
+  }, [resetItemsHistory, currentUser]);
+
+  // Auto-save
   useEffect(() => {
+    // Only autosave if logged in
+    if (!currentUser) return;
+
     const intervalId = setInterval(async () => {
       if (!isLoadedFromDB || items.length === 0) {
         return;
@@ -486,7 +512,7 @@ const App: React.FC = () => {
         autoSaveMessage.current = 'Auto-save failed.';
         setAutoSaveOpacity(1);
       }
-    }, 60000); // 60 seconds
+    }, 60000); 
 
     return () => {
         clearInterval(intervalId);
@@ -494,15 +520,23 @@ const App: React.FC = () => {
             clearTimeout(autoSaveMessageTimeoutRef.current);
         }
     };
-  }, [items, transform, isLoadedFromDB]);
+  }, [items, transform, isLoadedFromDB, currentUser]);
   
   useEffect(() => {
-    if (isLoadedFromDB) {
+    if (isLoadedFromDB && currentUser) {
       saveData(BACKGROUND_COLOR_STORAGE_KEY, backgroundColor).catch(err => {
         console.error("Failed to save background color:", err);
       });
     }
-  }, [backgroundColor, isLoadedFromDB]);
+  }, [backgroundColor, isLoadedFromDB, currentUser]);
+
+  useEffect(() => {
+    if (isLoadedFromDB && currentUser) {
+      saveData(GRID_OPACITY_STORAGE_KEY, gridOpacity).catch(err => {
+        console.error("Failed to save grid opacity:", err);
+      });
+    }
+  }, [gridOpacity, isLoadedFromDB, currentUser]);
 
   const handleNewCanvas = useCallback(() => {
     if (window.confirm('Are you sure you want to create a new canvas? This will clear the current canvas and cannot be undone.')) {
@@ -515,10 +549,27 @@ const App: React.FC = () => {
   }, [resetItemsHistory]);
 
   const fetchSavesList = useCallback(async () => {
-    const list = await loadData<SaveMetadata[]>(SAVES_LIST_KEY);
-    setSavesList(list || []);
-    return list || [];
-  }, []);
+    if (currentUser) {
+      try {
+        const snapshot = await db.collection('users').doc(currentUser.uid).collection('saves').orderBy('lastModified', 'desc').get();
+        const list = snapshot.docs.map((doc: any) => ({
+            id: doc.id,
+            name: doc.data().name,
+            lastModified: doc.data().lastModified
+        }));
+        setSavesList(list);
+        return list;
+      } catch (error) {
+        console.error("Failed to fetch cloud saves:", error);
+        return [];
+      }
+    } else {
+      // Fallback (though currentUser check prevents this in theory)
+      const list = await loadData<SaveMetadata[]>(SAVES_LIST_KEY);
+      setSavesList(list || []);
+      return list || [];
+    }
+  }, [currentUser]);
 
   const handleOpenSaveModal = useCallback(() => {
     setSaveName('');
@@ -531,6 +582,8 @@ const App: React.FC = () => {
   }, [fetchSavesList]);
 
   useEffect(() => {
+    if (!currentUser) return; // Disable shortcuts if not logged in
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (presentationState.item) {
@@ -551,7 +604,6 @@ const App: React.FC = () => {
         return;
       }
       
-      // Spacebar for Hand tool (Temporary Toggle)
       if (e.code === 'Space') {
         e.preventDefault();
         if (!isSpacePressedRef.current) {
@@ -618,7 +670,6 @@ const App: React.FC = () => {
              if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
                 return;
             }
-            // e.preventDefault(); // Often unnecessary on keyup but safe
             if (isSpacePressedRef.current) {
                 isSpacePressedRef.current = false;
                 if (previousToolRef.current) {
@@ -635,13 +686,12 @@ const App: React.FC = () => {
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool]);
+  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool, currentUser]);
 
   const handlePaste = useCallback(async (event: ClipboardEvent) => {
     const clipboardItems = event.clipboardData?.items;
     if (!clipboardItems) return;
 
-    // Check if the paste is happening inside a text input to avoid overriding default behavior
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
         return;
     }
@@ -666,7 +716,6 @@ const App: React.FC = () => {
                     img.src = dataUrl;
                 });
 
-                // Calculate position to paste in the center of the current view
                 const viewportCenterX = (window.innerWidth / 2 - transform.x) / transform.scale;
                 const viewportCenterY = (window.innerHeight / 2 - transform.y) / transform.scale;
 
@@ -678,7 +727,7 @@ const App: React.FC = () => {
                     dataUrl,
                     x: viewportCenterX - width / 2,
                     y: viewportCenterY - height / 2,
-                    zIndex: 0, // Will be calculated below
+                    zIndex: 0, 
                     visible: true,
                 };
                 
@@ -693,18 +742,19 @@ const App: React.FC = () => {
                 console.error("Error pasting image:", error);
                 setStatusMessage({ text: 'Failed to paste image.', type: 'error' });
             }
-            // Handle only the first image found
             break;
         }
     }
   }, [transform, setItems]);
 
   useEffect(() => {
-    window.addEventListener('paste', handlePaste);
-    return () => {
-        window.removeEventListener('paste', handlePaste);
-    };
-  }, [handlePaste]);
+    if (currentUser) {
+        window.addEventListener('paste', handlePaste);
+        return () => {
+            window.removeEventListener('paste', handlePaste);
+        };
+    }
+  }, [handlePaste, currentUser]);
 
 
   const handleFileChange = useCallback(async (files: File[]) => {
@@ -729,7 +779,6 @@ const App: React.FC = () => {
 
           if (context) {
             await page.render({ canvasContext: context, viewport: viewport }).promise;
-            // Use JPEG with 0.7 quality to drastically reduce size for Firestore storage
             const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
             pagesForThisFile.push({
               type: 'image',
@@ -761,7 +810,7 @@ const App: React.FC = () => {
                 }
                 maxY = Math.max(maxY, itemBottom);
             });
-            currentY = (maxY === -Infinity ? 50 : maxY) + 50; // Add 50px padding below existing content
+            currentY = (maxY === -Infinity ? 50 : maxY) + 50; 
         }
 
         const allNewItems: ImageItem[] = [];
@@ -771,7 +820,7 @@ const App: React.FC = () => {
             let currentX = startX;
             
             if (fileIndex > 0) {
-                currentY += rowMaxHeight + 50; // Add vertical padding for new file row
+                currentY += rowMaxHeight + 50; 
             }
             rowMaxHeight = 0;
             
@@ -781,11 +830,11 @@ const App: React.FC = () => {
                     ...pageData,
                     x: currentX,
                     y: currentY,
-                    zIndex: 0, // Placeholder
+                    zIndex: 0, 
                     visible: true,
                 };
                 allNewItems.push(item);
-                currentX += pageData.width + 20; // 20px padding between pages
+                currentX += pageData.width + 20; 
                 rowMaxHeight = Math.max(rowMaxHeight, pageData.height);
             });
         });
@@ -806,14 +855,6 @@ const App: React.FC = () => {
     }
   }, [setItems]);
 
-  // NOTE: Saved PDF function is removed as per user request. 
-  // Keeping the function definition commented out or unused in case it's needed later, 
-  // or we can just remove the button which effectively disables it for the user.
-  // For now, I'll leave the function but remove the button.
-  const handleSavePdf = async () => {
-    // ... (implementation kept but unused)
-  };
-
   const handleClearCanvas = () => {
     if (window.confirm('Are you sure you want to clear the entire canvas? This action cannot be undone.')) {
       resetItemsHistory([]);
@@ -832,41 +873,30 @@ const App: React.FC = () => {
   const handleGenerateShareLink = async () => {
     setIsGeneratingLink(true);
     try {
-        // Serialize and compress the data to fit into Firestore's limit
         const jsonString = JSON.stringify({ items, transform });
         const compressedBase64 = compressData(jsonString);
+        const CHUNK_SIZE = 800000; 
         
-        // Firestore Document Limit is 1MB. 
-        // We use a safer threshold (e.g., ~800KB) to decide whether to chunk.
-        const CHUNK_SIZE = 800000; // approx 800KB characters
-        
-        // Create a new document reference to get an ID
         const docRef = db.collection('sharedCanvases').doc();
         
         if (compressedBase64.length <= CHUNK_SIZE) {
-            // Data is small enough to fit in a single document field
             await docRef.set({ 
                 packedData: compressedBase64,
                 version: 2,
                 createdAt: new Date().toISOString()
             });
         } else {
-            // Data is too large, split into chunks
             const chunks: string[] = [];
             for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
                 chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
             }
             
-            // 1. Write the main document first with metadata
             await docRef.set({
                 version: 2,
                 createdAt: new Date().toISOString(),
                 totalChunks: chunks.length,
-                // No packedData field means we look for chunks
             });
 
-            // 2. Write chunks in batches (Firestore batch limit is 500 ops, total size limit 10MB)
-            // We batch 10 chunks at a time (approx 8MB) to stay well within 10MB limit per commit.
             const BATCH_SIZE = 10; 
             for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
                 const batch = db.batch();
@@ -882,7 +912,6 @@ const App: React.FC = () => {
             }
         }
 
-        // Use window.location.origin + pathname to avoid stacking hashes
         const baseUrl = window.location.origin + window.location.pathname;
         const url = `${baseUrl}#sharedCanvas=${docRef.id}`;
         
@@ -895,43 +924,117 @@ const App: React.FC = () => {
     }
   };
 
+  const deleteCollection = async (collectionRef: any) => {
+    try {
+      const snapshot = await collectionRef.get();
+      const batch = db.batch();
+      snapshot.docs.forEach((doc: any) => {
+          batch.delete(doc.ref);
+      });
+      await batch.commit();
+    } catch (e) {
+      console.warn("Failed to delete subcollection", e);
+    }
+  };
+
   const handleSave = async () => {
     if (!saveName.trim()) return;
     
     setIsProcessingCloud('save-button');
     setStatusMessage(null);
     try {
-      const currentList = await fetchSavesList();
-      let saveId = generateId();
-      let isOverwriting = false;
+      const lastModified = Date.now();
 
-      const existingSave = currentList.find(s => s.name === saveName);
-      if (existingSave) {
-        if (!window.confirm(`A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
-            setIsProcessingCloud(null);
-            return;
+      if (currentUser) {
+        const userSavesRef = db.collection('users').doc(currentUser.uid).collection('saves');
+        
+        const querySnapshot = await userSavesRef.where('name', '==', saveName).get();
+        let saveDocRef;
+        
+        if (!querySnapshot.empty) {
+            if (!window.confirm(`Cloud: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
+                setIsProcessingCloud(null);
+                return;
+            }
+            saveDocRef = querySnapshot.docs[0].ref;
+            await deleteCollection(saveDocRef.collection('chunks'));
+        } else {
+            saveDocRef = userSavesRef.doc();
         }
-        saveId = existingSave.id;
-        isOverwriting = true;
+
+        const jsonString = JSON.stringify({ items, transform });
+        const compressedBase64 = compressData(jsonString);
+        const CHUNK_SIZE = 800000; 
+        
+        if (compressedBase64.length <= CHUNK_SIZE) {
+             await saveDocRef.set({
+                name: saveName,
+                lastModified,
+                packedData: compressedBase64,
+                totalChunks: 0
+            });
+        } else {
+            const chunks: string[] = [];
+            for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
+                chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
+            }
+
+            await saveDocRef.set({
+                name: saveName,
+                lastModified,
+                totalChunks: chunks.length
+            });
+
+            const BATCH_SIZE = 10;
+            for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+                const batch = db.batch();
+                const currentBatchChunks = chunks.slice(i, i + BATCH_SIZE);
+                currentBatchChunks.forEach((chunk, indexInBatch) => {
+                    const globalIndex = i + indexInBatch;
+                    const chunkRef = saveDocRef.collection('chunks').doc(globalIndex.toString());
+                    batch.set(chunkRef, { data: chunk });
+                });
+                await batch.commit();
+            }
+        }
+
+        await fetchSavesList();
+
+      } else {
+        // Fallback local save (Should not happen if login is enforced)
+        const currentList = await fetchSavesList();
+        let saveId = generateId();
+        let isOverwriting = false;
+
+        const existingSave = currentList.find(s => s.name === saveName);
+        if (existingSave) {
+            if (!window.confirm(`Local: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
+                setIsProcessingCloud(null);
+                return;
+            }
+            saveId = existingSave.id;
+            isOverwriting = true;
+        }
+        
+        const newSave: SaveMetadata = { id: saveId, name: saveName, lastModified };
+
+        const newList = isOverwriting
+            ? currentList.map(s => s.id === saveId ? newSave : s)
+            : [...currentList, newSave];
+
+        await saveData(`save-items-${saveId}`, items);
+        await saveData(`save-transform-${saveId}`, transform);
+        await saveData(SAVES_LIST_KEY, newList);
+
+        setSavesList(newList);
       }
-      
-      const newSave: SaveMetadata = { id: saveId, name: saveName, lastModified: Date.now() };
 
-      const newList = isOverwriting
-        ? currentList.map(s => s.id === saveId ? newSave : s)
-        : [...currentList, newSave];
-
-      await saveData(`save-items-${saveId}`, items);
-      await saveData(`save-transform-${saveId}`, transform);
-      await saveData(SAVES_LIST_KEY, newList);
-
-      setSavesList(newList);
       setStatusMessage({ text: 'Saved successfully!', type: 'success' });
       setIsSaveModalOpen(false);
 
-    } catch (error) {
-      console.error("Failed to save to cloud:", error);
-      setStatusMessage({ text: 'Save failed.', type: 'error' });
+    } catch (error: any) {
+      console.error("Failed to save:", error);
+      setStatusMessage({ text: `Save failed: ${error.message || 'Unknown error'}`, type: 'error' });
     } finally {
       setIsProcessingCloud(null);
     }
@@ -942,13 +1045,42 @@ const App: React.FC = () => {
         setIsProcessingCloud(id);
         setStatusMessage(null);
         try {
-            const savedItemsData = await loadData<any[]>(`save-items-${id}`);
-            const itemsToLoad = validateAndMigrateItems(savedItemsData, setStatusMessage);
+            let loadedItems, loadedTransform;
+
+            if (currentUser) {
+                const saveDocRef = db.collection('users').doc(currentUser.uid).collection('saves').doc(id);
+                const docSnap = await saveDocRef.get();
+                
+                if (!docSnap.exists) throw new Error("Save not found in cloud.");
+                
+                const data = docSnap.data();
+                let finalPackedData = '';
+                
+                if (data.packedData) {
+                    finalPackedData = data.packedData;
+                } else if (data.totalChunks) {
+                    const chunksSnapshot = await saveDocRef.collection('chunks').get();
+                    const sortedChunks = chunksSnapshot.docs.sort((a: any, b: any) => parseInt(a.id) - parseInt(b.id));
+                    sortedChunks.forEach((chunkDoc: any) => {
+                        finalPackedData += chunkDoc.data().data;
+                    });
+                }
+
+                const jsonString = decompressData(finalPackedData);
+                const parsed = JSON.parse(jsonString);
+                loadedItems = parsed.items;
+                loadedTransform = parsed.transform;
+
+            } else {
+                loadedItems = await loadData<any[]>(`save-items-${id}`);
+                loadedTransform = await loadData<Transform>(`save-transform-${id}`);
+            }
+
+            const itemsToLoad = validateAndMigrateItems(loadedItems, setStatusMessage);
             resetItemsHistory(itemsToLoad);
 
-            const savedTransform = await loadData<Transform>(`save-transform-${id}`);
-            if (savedTransform) {
-                setTransform(savedTransform);
+            if (loadedTransform) {
+                setTransform(loadedTransform);
             } else {
                 setTransform({ scale: 1, x: 0, y: 0 });
             }
@@ -956,7 +1088,7 @@ const App: React.FC = () => {
             setStatusMessage({ text: 'Loaded successfully!', type: 'success' });
             setIsLoadModalOpen(false);
         } catch (error) {
-            console.error("Failed to load from cloud:", error);
+            console.error("Failed to load:", error);
             setStatusMessage({ text: 'Load failed.', type: 'error' });
         } finally {
             setIsProcessingCloud(null);
@@ -969,20 +1101,24 @@ const App: React.FC = () => {
         setIsProcessingCloud(id);
         setStatusMessage(null);
         try {
-            // First, delete the main canvas data
-            await deleteData(`save-items-${id}`);
-            await deleteData(`save-transform-${id}`);
-            
-            // Then, fetch the most recent list of saves to avoid stale state
-            const currentList = await loadData<SaveMetadata[]>(SAVES_LIST_KEY) || [];
-            const newList = currentList.filter(s => s.id !== id);
-            await saveData(SAVES_LIST_KEY, newList);
+            if (currentUser) {
+                 const saveDocRef = db.collection('users').doc(currentUser.uid).collection('saves').doc(id);
+                 await deleteCollection(saveDocRef.collection('chunks')); 
+                 await saveDocRef.delete();
+                 await fetchSavesList();
+            } else {
+                await deleteData(`save-items-${id}`);
+                await deleteData(`save-transform-${id}`);
+                
+                const currentList = await loadData<SaveMetadata[]>(SAVES_LIST_KEY) || [];
+                const newList = currentList.filter(s => s.id !== id);
+                await saveData(SAVES_LIST_KEY, newList);
+                setSavesList(newList);
+            }
 
-            // Finally, update the UI state
-            setSavesList(newList);
             setStatusMessage({ text: 'Deleted successfully.', type: 'success' });
         } catch (error) {
-            console.error("Failed to delete from cloud:", error);
+            console.error("Failed to delete:", error);
             setStatusMessage({ text: 'Delete failed.', type: 'error' });
         } finally {
             setIsProcessingCloud(null);
@@ -991,12 +1127,10 @@ const App: React.FC = () => {
   };
   
   const handleEnterPresentation = useCallback((item: ImageItem) => {
-    // Just set the state to trigger presentation mode.
-    // The actual transform calculation will happen in a useEffect.
     setPresentationState({
       item,
       preTransform: transform,
-      fitHeightTransform: null, // Nullify to indicate recalculation is needed
+      fitHeightTransform: null, 
       fitWidthTransform: null,
       zoomMode: null,
     });
@@ -1037,13 +1171,13 @@ const App: React.FC = () => {
         if (!canvasWrapper) return;
 
         const { clientWidth, clientHeight } = canvasWrapper;
-        const newScale = 1; // Or any other desired zoom level
+        const newScale = 1; 
 
         const newX = (clientWidth / 2) - tag.x * newScale;
         const newY = (clientHeight / 2) - tag.y * newScale;
 
         setTransform({ scale: newScale, x: newX, y: newY });
-        setIsTagPanelVisible(false); // Close list after navigating
+        setIsTagPanelVisible(false); 
     };
 
     const handleUpdateTagTitle = (id: string, newTitle: string) => {
@@ -1142,6 +1276,15 @@ const App: React.FC = () => {
                   <MenuItem icon="calculator" title="Calculator" onClick={() => setIsCalculatorOpen(prev => !prev)} />
                   <MenuItem icon="timer" title="Timer" onClick={() => setIsTimerOpen(prev => !prev)} />
                   <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
+                  
+                  {/* Mobile Donation Button */}
+                  <MenuItem 
+                    icon="coffee" 
+                    title="Buy me a coffee" 
+                    onClick={() => window.open(DONATION_URL, '_blank')} 
+                  />
+                  
+                  <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
                   <div className="px-3 py-2">
                     <h3 className="text-sm font-semibold text-gray-500 mb-2">Background</h3>
                     <div className="flex items-center space-x-3">
@@ -1162,6 +1305,60 @@ const App: React.FC = () => {
     );
   };
 
+  if (!isAuthReady) {
+      return (
+        <div className="w-screen h-screen flex items-center justify-center bg-gray-100">
+            <div className="flex flex-col items-center space-y-4">
+                <svg className="animate-spin h-10 w-10 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                <p className="text-gray-600 font-medium">Loading Smart Board...</p>
+            </div>
+        </div>
+      );
+  }
+
+  if (!currentUser) {
+      return (
+        <div className="w-screen h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
+            <div className="bg-white p-8 rounded-2xl shadow-xl max-w-md w-full text-center transform transition-all hover:scale-[1.01] duration-300">
+                <div className="mb-8 flex justify-center">
+                    <div className="p-4 bg-blue-100 rounded-full">
+                        <Icon name="pen" className="w-12 h-12 text-blue-600" />
+                    </div>
+                </div>
+                <h1 className="text-3xl font-bold text-gray-900 mb-2">Smart Board</h1>
+                <p className="text-gray-600 mb-8">
+                    Organize, annotate, and share your PDF materials with an interactive digital whiteboard.
+                </p>
+                
+                <button 
+                    onClick={handleGoogleLogin} 
+                    disabled={isLoginLoading}
+                    className="w-full flex items-center justify-center space-x-3 py-3 px-4 bg-white border border-gray-300 rounded-lg shadow-sm hover:bg-gray-50 hover:shadow-md transition-all duration-200 group disabled:bg-gray-100 disabled:cursor-not-allowed"
+                >
+                    {isLoginLoading ? (
+                         <svg className="animate-spin h-6 w-6 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                    ) : (
+                         <Icon name="google" className="w-6 h-6" />
+                    )}
+                    <span className="text-gray-700 font-medium text-lg group-hover:text-gray-900">
+                        {isLoginLoading ? 'Signing in...' : 'Sign in with Google'}
+                    </span>
+                </button>
+                
+                <div className="mt-8 text-xs text-gray-400">
+                    <p>&copy; {new Date().getFullYear()} Smart Board. All rights reserved.</p>
+                </div>
+            </div>
+        </div>
+      );
+  }
+
   return (
     <div className="w-screen h-screen flex flex-col font-sans overflow-hidden">
       {!presentationState.item && (
@@ -1171,17 +1368,11 @@ const App: React.FC = () => {
           {/* Left Controls */}
           <div className="flex items-center space-x-2 justify-start">
              {/* Auth Button - Now on Left */}
-            {currentUser ? (
-                <div className="relative group mr-2">
-                    <button onClick={handleLogout} className="flex items-center justify-center w-10 h-10 rounded-full hover:bg-gray-200 transition-colors" title={`Logged in as ${currentUser.displayName}\nClick to Logout`}>
-                        <img src={currentUser.photoURL} alt={currentUser.displayName} className="w-8 h-8 rounded-full border border-gray-300" />
-                    </button>
-                </div>
-            ) : (
-                <button onClick={handleGoogleLogin} className="mr-2 p-2 bg-white text-gray-700 border border-gray-300 rounded-lg shadow-sm hover:bg-gray-50 transition-colors" title="Login with Google">
-                    <Icon name="google" className="w-5 h-5" />
+            <div className="relative group mr-2">
+                <button onClick={handleLogout} className="flex items-center justify-center w-10 h-10 rounded-full hover:bg-gray-200 transition-colors" title={`Logged in as ${currentUser.displayName}\nClick to Logout`}>
+                    <img src={currentUser.photoURL} alt={currentUser.displayName} className="w-8 h-8 rounded-full border border-gray-300" />
                 </button>
-            )}
+            </div>
             
             <div className="w-px h-6 bg-gray-300 mx-2"></div>
             
@@ -1202,7 +1393,7 @@ const App: React.FC = () => {
           
           {/* Centered Title */}
           <div className="flex items-center space-x-2 justify-center">
-            <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+            <h1 className="text-xl font-bold text-gray-800">Smart Board</h1>
             <div>
               <div
                   className="text-xs text-gray-500 hover:text-gray-800 cursor-pointer transition-colors"
@@ -1265,8 +1456,17 @@ const App: React.FC = () => {
             </button>
             
             <div className="w-px h-6 bg-gray-300"></div>
-            
-            {/* Save PDF button removed */}
+
+            {/* Donation Button (Desktop) */}
+            <a 
+                href={DONATION_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buy me a coffee"
+                className="flex items-center justify-center p-2 bg-amber-400 text-white rounded-lg shadow-md hover:bg-amber-500 transition-colors transform hover:scale-105"
+            >
+                <Icon name="coffee" />
+            </a>
             
             <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
           </div>
@@ -1275,7 +1475,7 @@ const App: React.FC = () => {
         {/* Mobile Header */}
         <header className="flex md:hidden items-center justify-between p-2 bg-white shadow-md z-20">
             <div className="flex items-center space-x-2">
-                <h1 className="text-xl font-bold text-gray-800">PDF 칠판</h1>
+                <h1 className="text-xl font-bold text-gray-800">Smart Board</h1>
             </div>
             <div className="flex items-center space-x-2">
                 <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
@@ -1362,6 +1562,8 @@ const App: React.FC = () => {
             onEnterPresentation={handleEnterPresentation}
             isPresentationMode={!!presentationState.item}
             presentationFitTransform={currentFitTransform}
+            gridOpacity={gridOpacity}
+            setGridOpacity={setGridOpacity}
           />
       </div>
 
@@ -1369,7 +1571,19 @@ const App: React.FC = () => {
       {isSaveModalOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
-                <h3 className="text-lg font-medium leading-6 text-gray-900 mb-4">Save Canvas</h3>
+                <h3 className="text-lg font-medium leading-6 text-gray-900 mb-4 flex items-center gap-2">
+                    <Icon name="cloud-upload" className="w-5 h-5 text-blue-600" />
+                    Save Canvas
+                </h3>
+                
+                <div className="mb-4 p-3 bg-gray-50 rounded-md border border-gray-200">
+                    <p className="text-sm text-gray-600 flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${currentUser ? 'bg-green-500' : 'bg-orange-500'}`}></span>
+                        Storage: <strong>{currentUser ? 'Google Cloud (Firestore)' : 'Local Storage (Browser)'}</strong>
+                    </p>
+                    {currentUser && <p className="text-xs text-gray-500 mt-1 ml-4">Logged in as {currentUser.email}</p>}
+                </div>
+
                 <div>
                     <label htmlFor="save-name" className="block text-sm font-medium text-gray-700">File Name</label>
                     <div className="mt-1">
@@ -1407,12 +1621,24 @@ const App: React.FC = () => {
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-2xl max-h-[80vh] flex flex-col">
                 <div className="flex justify-between items-center mb-4">
-                    <h3 className="text-lg font-medium leading-6 text-gray-900">Load Canvas</h3>
+                    <h3 className="text-lg font-medium leading-6 text-gray-900 flex items-center gap-2">
+                         <Icon name="cloud-download" className="w-5 h-5 text-blue-600" />
+                         Load Canvas
+                    </h3>
                     <button onClick={() => setIsLoadModalOpen(false)} className="text-gray-400 hover:text-gray-600">
                         <span className="sr-only">Close</span>
                         <svg className="h-6 w-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
                     </button>
                 </div>
+                
+                <div className="mb-4 p-3 bg-gray-50 rounded-md border border-gray-200">
+                    <p className="text-sm text-gray-600 flex items-center gap-2">
+                        <span className={`w-2 h-2 rounded-full ${currentUser ? 'bg-green-500' : 'bg-orange-500'}`}></span>
+                        Source: <strong>{currentUser ? 'Google Cloud (Firestore)' : 'Local Storage (Browser)'}</strong>
+                    </p>
+                     {currentUser && <p className="text-xs text-gray-500 mt-1 ml-4">Logged in as {currentUser.email}</p>}
+                </div>
+
                 <div className="flex-grow overflow-y-auto pr-2">
                     {savesList.length === 0 ? (
                         <p className="text-center text-gray-500 py-8">No saved canvases found.</p>
