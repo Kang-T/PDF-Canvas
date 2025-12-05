@@ -304,10 +304,30 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.globalAlpha = item.isHighlighter ? 0.3 : 1.0;
-        item.points.forEach((point, index) => {
-          if (index === 0) ctx.moveTo(point.x, point.y);
-          else ctx.lineTo(point.x, point.y);
-        });
+        
+        if (item.points.length < 3) {
+            item.points.forEach((point, index) => {
+                if (index === 0) ctx.moveTo(point.x, point.y);
+                else ctx.lineTo(point.x, point.y);
+            });
+        } else {
+            // Smooth curve using Quadratic Bezier
+            ctx.moveTo(item.points[0].x, item.points[0].y);
+            let i = 1;
+            for (; i < item.points.length - 2; i++) {
+                const xc = (item.points[i].x + item.points[i + 1].x) / 2;
+                const yc = (item.points[i].y + item.points[i + 1].y) / 2;
+                ctx.quadraticCurveTo(item.points[i].x, item.points[i].y, xc, yc);
+            }
+            // Curve through the last two points
+            ctx.quadraticCurveTo(
+                item.points[i].x,
+                item.points[i].y,
+                item.points[i + 1].x,
+                item.points[i + 1].y
+            );
+        }
+        
         ctx.stroke();
         ctx.globalAlpha = 1.0;
         break;
@@ -960,7 +980,13 @@ export const Canvas: React.FC<CanvasProps> = ({ items, setItems, selectedTool, t
                 }
             } else {
                 // No Shift: freeform drawing
-                setCurrentItem({ ...currentItem, points: [...currentItem.points, { x, y }]});
+                const lastPoint = currentItem.points[currentItem.points.length - 1];
+                const dist = Math.sqrt(Math.pow(x - lastPoint.x, 2) + Math.pow(y - lastPoint.y, 2));
+                
+                // Throttle points to avoid jitter and reduce data points
+                if (dist > 2) {
+                    setCurrentItem({ ...currentItem, points: [...currentItem.points, { x, y }]});
+                }
             }
         } else if (currentItem.type === 'shape') {
             let width = x - currentItem.x;

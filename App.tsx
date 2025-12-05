@@ -24,9 +24,6 @@ const SAVES_LIST_KEY = 'pdf-canvas-saves-list';
 const BACKGROUND_COLOR_STORAGE_KEY = 'pdf-canvas-background-color';
 const GRID_OPACITY_STORAGE_KEY = 'pdf-canvas-grid-opacity';
 
-// [EDIT HERE] Change this URL to your actual donation link (e.g., Buy Me a Coffee, Ko-fi, PayPal)
-const DONATION_URL = 'https://www.buymeacoffee.com/'; 
-
 const backgroundColors = [
     { name: 'Chalkboard', color: '#3A6B35' },
     { name: 'Off-white', color: '#F3F4F6' },
@@ -226,6 +223,7 @@ const App: React.FC = () => {
   const [isGeneratingLink, setIsGeneratingLink] = useState(false);
   const [savesList, setSavesList] = useState<SaveMetadata[]>([]);
   const [saveName, setSaveName] = useState('');
+  const [currentFileId, setCurrentFileId] = useState<string | null>(null);
   const [isProcessingCloud, setIsProcessingCloud] = useState<string | null>(null); // Stores ID of item being processed
 
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -247,6 +245,20 @@ const App: React.FC = () => {
   // Refs for keyboard shortcuts
   const previousToolRef = useRef<Tool | null>(null);
   const isSpacePressedRef = useRef(false);
+
+  // Refs for auto-save (to access state in interval without resetting)
+  const itemsRef = useRef(items);
+  const transformRef = useRef(transform);
+  const currentFileIdRef = useRef(currentFileId);
+  const saveNameRef = useRef(saveName);
+  const lastSavedStateRef = useRef<string>('');
+
+  useEffect(() => {
+    itemsRef.current = items;
+    transformRef.current = transform;
+    currentFileIdRef.current = currentFileId;
+    saveNameRef.current = saveName;
+  }, [items, transform, currentFileId, saveName]);
 
   // Presentation mode state
   const [presentationState, setPresentationState] = useState<{
@@ -482,37 +494,118 @@ const App: React.FC = () => {
     }
   }, [resetItemsHistory, currentUser]);
 
-  // Auto-save
+  const deleteCollection = async (collectionRef: any) => {
+    try {
+      const snapshot = await collectionRef.get();
+      const batch = db.batch();
+      snapshot.docs.forEach((doc: any) => {
+          batch.delete(doc.ref);
+      });
+      await batch.commit();
+    } catch (e) {
+      console.warn("Failed to delete subcollection", e);
+    }
+  };
+
+  // Auto-save Effect
   useEffect(() => {
-    // Only autosave if logged in
     if (!currentUser) return;
 
     const intervalId = setInterval(async () => {
-      if (!isLoadedFromDB || items.length === 0) {
+      const currentItems = itemsRef.current;
+      const currentTransform = transformRef.current;
+
+      if (!isLoadedFromDB || currentItems.length === 0) {
         return;
       }
       
+      const currentStateString = JSON.stringify({ items: currentItems, transform: currentTransform });
+      if (currentStateString === lastSavedStateRef.current) return; // Skip if no changes
+
+      // 1. Local Backup (IndexedDB)
       try {
-        await saveData(ITEMS_STORAGE_KEY, items);
-        await saveData(TRANSFORM_STORAGE_KEY, transform);
-        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        autoSaveMessage.current = `Auto-saved at ${time}`;
-        setAutoSaveOpacity(1);
-
-        if (autoSaveMessageTimeoutRef.current) {
-            clearTimeout(autoSaveMessageTimeoutRef.current);
+        await saveData(ITEMS_STORAGE_KEY, currentItems);
+        await saveData(TRANSFORM_STORAGE_KEY, currentTransform);
+        
+        // UI feedback for local save (if not saving to cloud)
+        if (!currentFileIdRef.current) {
+            const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            autoSaveMessage.current = `Local auto-save at ${time}`;
+            setAutoSaveOpacity(1);
+            if (autoSaveMessageTimeoutRef.current) clearTimeout(autoSaveMessageTimeoutRef.current);
+            autoSaveMessageTimeoutRef.current = window.setTimeout(() => setAutoSaveOpacity(0), 3000);
         }
-
-        autoSaveMessageTimeoutRef.current = window.setTimeout(() => {
-            setAutoSaveOpacity(0);
-        }, 3000);
-
       } catch (error) {
-        console.error("Auto-save failed:", error);
-        autoSaveMessage.current = 'Auto-save failed.';
-        setAutoSaveOpacity(1);
+        console.error("Local auto-save failed:", error);
       }
-    }, 60000); 
+
+      // 2. Cloud Sync (Firestore)
+      const fileId = currentFileIdRef.current;
+      const fileName = saveNameRef.current;
+      const userId = currentUser.uid;
+
+      if (fileId && fileName) {
+          try {
+            const userSavesRef = db.collection('users').doc(userId).collection('saves');
+            const saveDocRef = userSavesRef.doc(fileId);
+            
+            const compressedBase64 = compressData(currentStateString);
+            const CHUNK_SIZE = 800000; 
+
+            // Clean up old chunks before overwriting to prevent corruption
+            await deleteCollection(saveDocRef.collection('chunks'));
+
+            const lastModified = Date.now();
+
+            if (compressedBase64.length <= CHUNK_SIZE) {
+                    await saveDocRef.set({
+                    name: fileName,
+                    lastModified,
+                    packedData: compressedBase64,
+                    totalChunks: 0
+                });
+            } else {
+                const chunks: string[] = [];
+                for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
+                    chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
+                }
+
+                await saveDocRef.set({
+                    name: fileName,
+                    lastModified,
+                    totalChunks: chunks.length
+                });
+
+                const BATCH_SIZE = 10;
+                for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+                    const batch = db.batch();
+                    const currentBatchChunks = chunks.slice(i, i + BATCH_SIZE);
+                    currentBatchChunks.forEach((chunk, indexInBatch) => {
+                        const globalIndex = i + indexInBatch;
+                        const chunkRef = saveDocRef.collection('chunks').doc(globalIndex.toString());
+                        batch.set(chunkRef, { data: chunk });
+                    });
+                    await batch.commit();
+                }
+            }
+            
+            lastSavedStateRef.current = currentStateString;
+            
+            const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            autoSaveMessage.current = `Cloud saved at ${time}`;
+            setAutoSaveOpacity(1);
+            if (autoSaveMessageTimeoutRef.current) clearTimeout(autoSaveMessageTimeoutRef.current);
+            autoSaveMessageTimeoutRef.current = window.setTimeout(() => setAutoSaveOpacity(0), 3000);
+
+          } catch (e) {
+            console.error("Cloud auto-save failed", e);
+            autoSaveMessage.current = 'Cloud save failed';
+            setAutoSaveOpacity(1);
+          }
+      } else {
+           lastSavedStateRef.current = currentStateString;
+      }
+    }, 30000); // 30 seconds
 
     return () => {
         clearInterval(intervalId);
@@ -520,7 +613,7 @@ const App: React.FC = () => {
             clearTimeout(autoSaveMessageTimeoutRef.current);
         }
     };
-  }, [items, transform, isLoadedFromDB, currentUser]);
+  }, [currentUser, isLoadedFromDB]);
   
   useEffect(() => {
     if (isLoadedFromDB && currentUser) {
@@ -543,6 +636,8 @@ const App: React.FC = () => {
       resetItemsHistory([]);
       setTransform({ scale: 1, x: 0, y: 0 });
       setSelectedItemIds([]);
+      setCurrentFileId(null);
+      setSaveName('');
       deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
       deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
     }
@@ -572,14 +667,142 @@ const App: React.FC = () => {
   }, [currentUser]);
 
   const handleOpenSaveModal = useCallback(() => {
-    setSaveName('');
+    // If not creating a new file from scratch, keep the name
+    // But if currentFileId is null, clear it to force user to name it
+    if (!currentFileId) {
+        setSaveName('');
+    }
     setIsSaveModalOpen(true);
-  }, []);
+  }, [currentFileId]);
   
   const handleOpenLoadModal = useCallback(async () => {
     await fetchSavesList();
     setIsLoadModalOpen(true);
   }, [fetchSavesList]);
+
+  // Unified Save function
+  const handleSave = async (targetId: string | null = null) => {
+    if (!saveName.trim()) return;
+    
+    setIsProcessingCloud('save-button');
+    setStatusMessage(null);
+    try {
+      const lastModified = Date.now();
+      const jsonString = JSON.stringify({ items, transform });
+      const compressedBase64 = compressData(jsonString);
+      const CHUNK_SIZE = 800000; 
+
+      if (currentUser) {
+        const userSavesRef = db.collection('users').doc(currentUser.uid).collection('saves');
+        let saveDocRef;
+
+        if (targetId) {
+            // Overwriting specific file (Quick Save or Overwrite button)
+            saveDocRef = userSavesRef.doc(targetId);
+            // Must clear old chunks
+            await deleteCollection(saveDocRef.collection('chunks'));
+        } else {
+             // Saving as new file (or check duplicates)
+            const querySnapshot = await userSavesRef.where('name', '==', saveName).get();
+            if (!querySnapshot.empty) {
+                if (!window.confirm(`Cloud: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
+                    setIsProcessingCloud(null);
+                    return;
+                }
+                saveDocRef = querySnapshot.docs[0].ref;
+                await deleteCollection(saveDocRef.collection('chunks'));
+            } else {
+                saveDocRef = userSavesRef.doc();
+            }
+        }
+
+        if (compressedBase64.length <= CHUNK_SIZE) {
+             await saveDocRef.set({
+                name: saveName,
+                lastModified,
+                packedData: compressedBase64,
+                totalChunks: 0
+            });
+        } else {
+            const chunks: string[] = [];
+            for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
+                chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
+            }
+
+            await saveDocRef.set({
+                name: saveName,
+                lastModified,
+                totalChunks: chunks.length
+            });
+
+            const BATCH_SIZE = 10;
+            for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+                const batch = db.batch();
+                const currentBatchChunks = chunks.slice(i, i + BATCH_SIZE);
+                currentBatchChunks.forEach((chunk, indexInBatch) => {
+                    const globalIndex = i + indexInBatch;
+                    const chunkRef = saveDocRef.collection('chunks').doc(globalIndex.toString());
+                    batch.set(chunkRef, { data: chunk });
+                });
+                await batch.commit();
+            }
+        }
+        
+        setCurrentFileId(saveDocRef.id);
+        await fetchSavesList();
+
+      } else {
+        // Fallback local save
+        const currentList = await fetchSavesList();
+        let saveId = targetId || generateId(); // Use target if provided, else new
+        let isOverwriting = false;
+
+        if (!targetId) {
+             const existingSave = currentList.find(s => s.name === saveName);
+             if (existingSave) {
+                if (!window.confirm(`Local: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
+                    setIsProcessingCloud(null);
+                    return;
+                }
+                saveId = existingSave.id;
+                isOverwriting = true;
+             }
+        } else {
+            isOverwriting = true;
+        }
+        
+        const newSave: SaveMetadata = { id: saveId, name: saveName, lastModified };
+
+        const newList = isOverwriting
+            ? currentList.map(s => s.id === saveId ? newSave : s)
+            : [...currentList, newSave];
+
+        await saveData(`save-items-${saveId}`, items);
+        await saveData(`save-transform-${saveId}`, transform);
+        await saveData(SAVES_LIST_KEY, newList);
+
+        setSavesList(newList);
+        setCurrentFileId(saveId);
+      }
+
+      setStatusMessage({ text: targetId ? 'Overwritten successfully!' : 'Saved successfully!', type: 'success' });
+      setIsSaveModalOpen(false);
+
+    } catch (error: any) {
+      console.error("Failed to save:", error);
+      setStatusMessage({ text: `Save failed: ${error.message || 'Unknown error'}`, type: 'error' });
+    } finally {
+      setIsProcessingCloud(null);
+    }
+  };
+
+  const handleQuickSave = () => {
+      if (currentFileId) {
+          handleSave(currentFileId);
+      } else {
+          handleOpenSaveModal();
+      }
+  };
 
   useEffect(() => {
     if (!currentUser) return; // Disable shortcuts if not logged in
@@ -619,7 +842,13 @@ const App: React.FC = () => {
 
       if (isCtrlOrMeta && key === 's') {
         e.preventDefault();
-        if (!isProcessingCloud) handleOpenSaveModal();
+        if (isProcessingCloud) return;
+
+        if (e.shiftKey) {
+            handleOpenSaveModal(); // Ctrl+Shift+S -> Save As
+        } else {
+            handleQuickSave(); // Ctrl+S -> Quick Save (Overwrite)
+        }
         return;
       }
       if (isCtrlOrMeta && key === 'l') {
@@ -686,7 +915,7 @@ const App: React.FC = () => {
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool, currentUser]);
+  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool, currentUser, currentFileId, saveName]); // Added currentFileId and saveName deps for quick save
 
   const handlePaste = useCallback(async (event: ClipboardEvent) => {
     const clipboardItems = event.clipboardData?.items;
@@ -860,6 +1089,8 @@ const App: React.FC = () => {
       resetItemsHistory([]);
       setTransform({ scale: 1, x: 0, y: 0 });
       setSelectedItemIds([]);
+      setCurrentFileId(null);
+      setSaveName('');
       deleteData(ITEMS_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas items:", err));
       deleteData(TRANSFORM_STORAGE_KEY).catch(err => console.error("Failed to clear IndexedDB canvas transform:", err));
     }
@@ -924,128 +1155,13 @@ const App: React.FC = () => {
     }
   };
 
-  const deleteCollection = async (collectionRef: any) => {
-    try {
-      const snapshot = await collectionRef.get();
-      const batch = db.batch();
-      snapshot.docs.forEach((doc: any) => {
-          batch.delete(doc.ref);
-      });
-      await batch.commit();
-    } catch (e) {
-      console.warn("Failed to delete subcollection", e);
-    }
-  };
-
-  const handleSave = async () => {
-    if (!saveName.trim()) return;
-    
-    setIsProcessingCloud('save-button');
-    setStatusMessage(null);
-    try {
-      const lastModified = Date.now();
-
-      if (currentUser) {
-        const userSavesRef = db.collection('users').doc(currentUser.uid).collection('saves');
-        
-        const querySnapshot = await userSavesRef.where('name', '==', saveName).get();
-        let saveDocRef;
-        
-        if (!querySnapshot.empty) {
-            if (!window.confirm(`Cloud: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
-                setIsProcessingCloud(null);
-                return;
-            }
-            saveDocRef = querySnapshot.docs[0].ref;
-            await deleteCollection(saveDocRef.collection('chunks'));
-        } else {
-            saveDocRef = userSavesRef.doc();
-        }
-
-        const jsonString = JSON.stringify({ items, transform });
-        const compressedBase64 = compressData(jsonString);
-        const CHUNK_SIZE = 800000; 
-        
-        if (compressedBase64.length <= CHUNK_SIZE) {
-             await saveDocRef.set({
-                name: saveName,
-                lastModified,
-                packedData: compressedBase64,
-                totalChunks: 0
-            });
-        } else {
-            const chunks: string[] = [];
-            for (let i = 0; i < compressedBase64.length; i += CHUNK_SIZE) {
-                chunks.push(compressedBase64.substring(i, i + CHUNK_SIZE));
-            }
-
-            await saveDocRef.set({
-                name: saveName,
-                lastModified,
-                totalChunks: chunks.length
-            });
-
-            const BATCH_SIZE = 10;
-            for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-                const batch = db.batch();
-                const currentBatchChunks = chunks.slice(i, i + BATCH_SIZE);
-                currentBatchChunks.forEach((chunk, indexInBatch) => {
-                    const globalIndex = i + indexInBatch;
-                    const chunkRef = saveDocRef.collection('chunks').doc(globalIndex.toString());
-                    batch.set(chunkRef, { data: chunk });
-                });
-                await batch.commit();
-            }
-        }
-
-        await fetchSavesList();
-
-      } else {
-        // Fallback local save (Should not happen if login is enforced)
-        const currentList = await fetchSavesList();
-        let saveId = generateId();
-        let isOverwriting = false;
-
-        const existingSave = currentList.find(s => s.name === saveName);
-        if (existingSave) {
-            if (!window.confirm(`Local: A save with the name "${saveName}" already exists. Do you want to overwrite it?`)) {
-                setIsProcessingCloud(null);
-                return;
-            }
-            saveId = existingSave.id;
-            isOverwriting = true;
-        }
-        
-        const newSave: SaveMetadata = { id: saveId, name: saveName, lastModified };
-
-        const newList = isOverwriting
-            ? currentList.map(s => s.id === saveId ? newSave : s)
-            : [...currentList, newSave];
-
-        await saveData(`save-items-${saveId}`, items);
-        await saveData(`save-transform-${saveId}`, transform);
-        await saveData(SAVES_LIST_KEY, newList);
-
-        setSavesList(newList);
-      }
-
-      setStatusMessage({ text: 'Saved successfully!', type: 'success' });
-      setIsSaveModalOpen(false);
-
-    } catch (error: any) {
-      console.error("Failed to save:", error);
-      setStatusMessage({ text: `Save failed: ${error.message || 'Unknown error'}`, type: 'error' });
-    } finally {
-      setIsProcessingCloud(null);
-    }
-  };
-
   const handleLoad = async (id: string) => {
     if (window.confirm('Are you sure you want to load this canvas? Any unsaved changes will be lost.')) {
         setIsProcessingCloud(id);
         setStatusMessage(null);
         try {
             let loadedItems, loadedTransform;
+            let loadedName = '';
 
             if (currentUser) {
                 const saveDocRef = db.collection('users').doc(currentUser.uid).collection('saves').doc(id);
@@ -1054,6 +1170,7 @@ const App: React.FC = () => {
                 if (!docSnap.exists) throw new Error("Save not found in cloud.");
                 
                 const data = docSnap.data();
+                loadedName = data.name;
                 let finalPackedData = '';
                 
                 if (data.packedData) {
@@ -1074,6 +1191,10 @@ const App: React.FC = () => {
             } else {
                 loadedItems = await loadData<any[]>(`save-items-${id}`);
                 loadedTransform = await loadData<Transform>(`save-transform-${id}`);
+                // Fallback name retrieval
+                const currentList = await loadData<SaveMetadata[]>(SAVES_LIST_KEY) || [];
+                const found = currentList.find(s => s.id === id);
+                if (found) loadedName = found.name;
             }
 
             const itemsToLoad = validateAndMigrateItems(loadedItems, setStatusMessage);
@@ -1084,6 +1205,9 @@ const App: React.FC = () => {
             } else {
                 setTransform({ scale: 1, x: 0, y: 0 });
             }
+
+            setCurrentFileId(id);
+            setSaveName(loadedName);
 
             setStatusMessage({ text: 'Loaded successfully!', type: 'success' });
             setIsLoadModalOpen(false);
@@ -1106,6 +1230,10 @@ const App: React.FC = () => {
                  await deleteCollection(saveDocRef.collection('chunks')); 
                  await saveDocRef.delete();
                  await fetchSavesList();
+                 if (currentFileId === id) {
+                     setCurrentFileId(null);
+                     setSaveName('');
+                 }
             } else {
                 await deleteData(`save-items-${id}`);
                 await deleteData(`save-transform-${id}`);
@@ -1276,15 +1404,6 @@ const App: React.FC = () => {
                   <MenuItem icon="calculator" title="Calculator" onClick={() => setIsCalculatorOpen(prev => !prev)} />
                   <MenuItem icon="timer" title="Timer" onClick={() => setIsTimerOpen(prev => !prev)} />
                   <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
-                  
-                  {/* Mobile Donation Button */}
-                  <MenuItem 
-                    icon="coffee" 
-                    title="Buy me a coffee" 
-                    onClick={() => window.open(DONATION_URL, '_blank')} 
-                  />
-                  
-                  <div className="pt-1 pb-2"><div className="h-px bg-gray-200"></div></div>
                   <div className="px-3 py-2">
                     <h3 className="text-sm font-semibold text-gray-500 mb-2">Background</h3>
                     <div className="flex items-center space-x-3">
@@ -1332,6 +1451,20 @@ const App: React.FC = () => {
                 <p className="text-gray-600 mb-8">
                     Organize, annotate, and share your PDF materials with an interactive digital whiteboard.
                 </p>
+                {statusMessage && statusMessage.type === 'error' && (
+                    <div className="mb-6 p-3 bg-red-50 border border-red-200 rounded-lg text-left text-sm text-red-700">
+                        <p className="font-semibold mb-1">로그인 오류:</p>
+                        <p>{statusMessage.text}</p>
+                        {statusMessage.text.includes('도메인') && (
+                            <button 
+                                onClick={() => navigator.clipboard.writeText(window.location.hostname)}
+                                className="mt-2 text-xs bg-red-100 hover:bg-red-200 text-red-800 px-2 py-1 rounded border border-red-300 transition-colors"
+                            >
+                                도메인 복사
+                            </button>
+                        )}
+                    </div>
+                )}
                 
                 <button 
                     onClick={handleGoogleLogin} 
@@ -1406,6 +1539,11 @@ const App: React.FC = () => {
                   by @teacher.kang
               </div>
             </div>
+            {currentFileId && saveName && (
+                <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full border border-blue-200 truncate max-w-[150px]">
+                    {saveName}
+                </span>
+            )}
           </div>
 
           {/* Right Controls */}
@@ -1456,17 +1594,6 @@ const App: React.FC = () => {
             </button>
             
             <div className="w-px h-6 bg-gray-300"></div>
-
-            {/* Donation Button (Desktop) */}
-            <a 
-                href={DONATION_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Buy me a coffee"
-                className="flex items-center justify-center p-2 bg-amber-400 text-white rounded-lg shadow-md hover:bg-amber-500 transition-colors transform hover:scale-105"
-            >
-                <Icon name="coffee" />
-            </a>
             
             <FileUploadButton onFileChange={handleFileChange} isLoading={isLoadingPdf} title="Upload PDF(s)" />
           </div>
@@ -1602,14 +1729,26 @@ const App: React.FC = () => {
                     <button type="button" onClick={() => setIsSaveModalOpen(false)} className="px-4 py-2 bg-white text-gray-700 border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">
                         Cancel
                     </button>
+                    {currentFileId && (
+                        <button
+                            type="button"
+                            onClick={() => handleSave(currentFileId)}
+                            disabled={!saveName.trim() || isProcessingCloud === 'save-button'}
+                            className="inline-flex justify-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:bg-green-300 disabled:cursor-not-allowed"
+                            title="Overwrite currently loaded file"
+                        >
+                             {isProcessingCloud === 'save-button' && <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
+                             Save (Overwrite)
+                        </button>
+                    )}
                     <button
                         type="button"
-                        onClick={handleSave}
+                        onClick={() => handleSave(null)}
                         disabled={!saveName.trim() || isProcessingCloud === 'save-button'}
                         className="inline-flex justify-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:bg-blue-300 disabled:cursor-not-allowed"
                     >
-                        {isProcessingCloud === 'save-button' && <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
-                        Save
+                        {isProcessingCloud === 'save-button' && !currentFileId && <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
+                        {currentFileId ? 'Save as New' : 'Save'}
                     </button>
                 </div>
             </div>
