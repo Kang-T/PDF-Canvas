@@ -4,7 +4,7 @@ import { Canvas } from './components/Canvas';
 import { Toolbar } from './components/Toolbar';
 import { PresentationToolbar } from './components/PresentationToolbar';
 import { FileUploadButton } from './components/FileUploadButton';
-import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem, TagItem, StickerItem } from './types';
+import { CanvasItem, Tool, ToolOptions, Transform, SaveMetadata, ImageItem, TagItem, StickerItem, TextItem } from './types';
 import { Icon } from './components/Icon';
 import { saveData, loadData, deleteData } from './lib/db';
 import { db, auth, googleProvider } from './lib/firebase'; // Import Firebase Auth
@@ -13,6 +13,8 @@ import { Timer } from './components/Timer';
 import { PresenterRaffle } from './components/PresenterRaffle';
 import { TagPanel } from './components/TagPanel';
 import { Checklist } from './components/Checklist';
+import { StudentClient } from './components/StudentClient';
+import { ClassroomPanel } from './components/ClassroomPanel';
 
 declare const pdfjsLib: any;
 declare const jspdf: any;
@@ -186,6 +188,9 @@ const generateId = () => {
 };
 
 const App: React.FC = () => {
+  // Check for Student Mode first
+  const isStudentMode = new URLSearchParams(window.location.search).get('student') === 'true';
+
   const [isLoadedFromDB, setIsLoadedFromDB] = useState(false);
   const {
     state: items,
@@ -236,7 +241,8 @@ const App: React.FC = () => {
   const [isTagPanelVisible, setIsTagPanelVisible] = useState(false);
   const [isChecklistVisible, setIsChecklistVisible] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  
+  const [isClassroomPanelOpen, setIsClassroomPanelOpen] = useState(false);
+
   // Auth State
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [isAuthReady, setIsAuthReady] = useState(false);
@@ -315,6 +321,56 @@ const App: React.FC = () => {
           }
       }
   };
+
+  const handleClassroomDrop = useCallback((itemData: { type: 'text' | 'image', content: string }) => {
+    const viewportCenterX = (window.innerWidth / 2 - transform.x) / transform.scale;
+    const viewportCenterY = (window.innerHeight / 2 - transform.y) / transform.scale;
+
+    if (itemData.type === 'image') {
+        const img = new Image();
+        img.src = itemData.content;
+        img.onload = () => {
+             const newItem: ImageItem = {
+                id: generateId(),
+                type: 'image',
+                x: viewportCenterX - img.width / 2,
+                y: viewportCenterY - img.height / 2,
+                width: img.width,
+                height: img.height,
+                dataUrl: itemData.content,
+                zIndex: 0,
+                visible: true
+             };
+             setItems(prev => {
+                const maxZIndex = prev.length > 0 ? Math.max(...prev.map(i => i.zIndex)) : -1;
+                return [...prev, { ...newItem, zIndex: maxZIndex + 1 }];
+             });
+             setStatusMessage({ text: 'Student image added!', type: 'success' });
+        }
+    } else {
+        const newItem: TextItem = {
+            id: generateId(),
+            type: 'text',
+            text: itemData.content,
+            x: viewportCenterX,
+            y: viewportCenterY,
+            fontSize: 24,
+            fontFamily: 'sans-serif',
+            color: '#000000',
+            isBold: false,
+            isItalic: false,
+            width: 200, // Approximate
+            height: 30,
+            zIndex: 0,
+            visible: true
+        };
+        setItems(prev => {
+            const maxZIndex = prev.length > 0 ? Math.max(...prev.map(i => i.zIndex)) : -1;
+            return [...prev, { ...newItem, zIndex: maxZIndex + 1 }];
+        });
+        setStatusMessage({ text: 'Student text added!', type: 'success' });
+    }
+  }, [transform, setItems]);
 
     const handleToolSelect = useCallback((newTool: Tool) => {
     const isDrawingOrTextTool = ['pen', 'rectangle', 'circle', 'triangle', 'pentagon', 'text'].includes(newTool);
@@ -462,8 +518,8 @@ const App: React.FC = () => {
         }
     };
 
-    // Only load canvas data if authenticated
-    if (currentUser) {
+    // Only load canvas data if authenticated and NOT in student mode
+    if (currentUser && !isStudentMode) {
         const loadCanvasState = async () => {
             try {
                 const savedItemsData = await loadData<any[]>(ITEMS_STORAGE_KEY);
@@ -492,7 +548,7 @@ const App: React.FC = () => {
         };
         loadCanvasState();
     }
-  }, [resetItemsHistory, currentUser]);
+  }, [resetItemsHistory, currentUser, isStudentMode]);
 
   const deleteCollection = async (collectionRef: any) => {
     try {
@@ -509,7 +565,7 @@ const App: React.FC = () => {
 
   // Auto-save Effect
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || isStudentMode) return;
 
     const intervalId = setInterval(async () => {
       const currentItems = itemsRef.current;
@@ -613,23 +669,23 @@ const App: React.FC = () => {
             clearTimeout(autoSaveMessageTimeoutRef.current);
         }
     };
-  }, [currentUser, isLoadedFromDB]);
+  }, [currentUser, isLoadedFromDB, isStudentMode]);
   
   useEffect(() => {
-    if (isLoadedFromDB && currentUser) {
+    if (isLoadedFromDB && currentUser && !isStudentMode) {
       saveData(BACKGROUND_COLOR_STORAGE_KEY, backgroundColor).catch(err => {
         console.error("Failed to save background color:", err);
       });
     }
-  }, [backgroundColor, isLoadedFromDB, currentUser]);
+  }, [backgroundColor, isLoadedFromDB, currentUser, isStudentMode]);
 
   useEffect(() => {
-    if (isLoadedFromDB && currentUser) {
+    if (isLoadedFromDB && currentUser && !isStudentMode) {
       saveData(GRID_OPACITY_STORAGE_KEY, gridOpacity).catch(err => {
         console.error("Failed to save grid opacity:", err);
       });
     }
-  }, [gridOpacity, isLoadedFromDB, currentUser]);
+  }, [gridOpacity, isLoadedFromDB, currentUser, isStudentMode]);
 
   const handleNewCanvas = useCallback(() => {
     if (window.confirm('Are you sure you want to create a new canvas? This will clear the current canvas and cannot be undone.')) {
@@ -666,14 +722,17 @@ const App: React.FC = () => {
     }
   }, [currentUser]);
 
-  const handleOpenSaveModal = useCallback(() => {
+  const handleOpenSaveModal = useCallback(async () => {
+    // Fetch list to show existing files so user can choose to overwrite
+    await fetchSavesList();
+    
     // If not creating a new file from scratch, keep the name
     // But if currentFileId is null, clear it to force user to name it
     if (!currentFileId) {
         setSaveName('');
     }
     setIsSaveModalOpen(true);
-  }, [currentFileId]);
+  }, [currentFileId, fetchSavesList]);
   
   const handleOpenLoadModal = useCallback(async () => {
     await fetchSavesList();
@@ -805,7 +864,7 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!currentUser) return; // Disable shortcuts if not logged in
+    if (!currentUser || isStudentMode) return; // Disable shortcuts if not logged in
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -822,6 +881,7 @@ const App: React.FC = () => {
         setIsTagPanelVisible(false);
         setIsChecklistVisible(false);
         setIsMobileMenuOpen(false);
+        setIsClassroomPanelOpen(false);
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
@@ -915,7 +975,7 @@ const App: React.FC = () => {
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool, currentUser, currentFileId, saveName]); // Added currentFileId and saveName deps for quick save
+  }, [handleToolSelect, presentationState.item, handleExitPresentation, items, isProcessingCloud, handleNewCanvas, handleOpenLoadModal, handleOpenSaveModal, selectedTool, currentUser, currentFileId, saveName, isStudentMode]);
 
   const handlePaste = useCallback(async (event: ClipboardEvent) => {
     const clipboardItems = event.clipboardData?.items;
@@ -977,13 +1037,13 @@ const App: React.FC = () => {
   }, [transform, setItems]);
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentUser && !isStudentMode) {
         window.addEventListener('paste', handlePaste);
         return () => {
             window.removeEventListener('paste', handlePaste);
         };
     }
-  }, [handlePaste, currentUser]);
+  }, [handlePaste, currentUser, isStudentMode]);
 
 
   const handleFileChange = useCallback(async (files: File[]) => {
@@ -1423,6 +1483,10 @@ const App: React.FC = () => {
       </div>
     );
   };
+  
+  if (isStudentMode) {
+      return <StudentClient />;
+  }
 
   if (!isAuthReady) {
       return (
@@ -1565,6 +1629,10 @@ const App: React.FC = () => {
                 {autoSaveMessage.current}
               </div>
             </div>
+            
+            <button onClick={() => setIsClassroomPanelOpen(prev => !prev)} title="Classroom" className={`p-2 rounded-lg shadow-md transition-colors ${isClassroomPanelOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}>
+                <Icon name="users" />
+            </button>
             <button onClick={() => setIsPresenterRaffleOpen(prev => !prev)} title="Presenter Raffle" className={`p-2 rounded-lg shadow-md transition-colors ${isPresenterRaffleOpen ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'}`}>
                 <Icon name="raffle" />
             </button>
@@ -1633,6 +1701,13 @@ const App: React.FC = () => {
                 />
             )}
             {isChecklistVisible && <Checklist onClose={() => setIsChecklistVisible(false)} />}
+            {isClassroomPanelOpen && currentUser && (
+                <ClassroomPanel 
+                    onClose={() => setIsClassroomPanelOpen(false)} 
+                    onDropItem={handleClassroomDrop}
+                    currentUserId={currentUser.uid}
+                />
+            )}
             </>
           ) : (
             <>
@@ -1697,7 +1772,7 @@ const App: React.FC = () => {
       {/* Save Modal */}
       {isSaveModalOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
+            <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-lg">
                 <h3 className="text-lg font-medium leading-6 text-gray-900 mb-4 flex items-center gap-2">
                     <Icon name="cloud-upload" className="w-5 h-5 text-blue-600" />
                     Save Canvas
@@ -1725,6 +1800,38 @@ const App: React.FC = () => {
                         />
                     </div>
                 </div>
+
+                {/* New List Block */}
+                <div className="mt-4">
+                     <label className="block text-sm font-medium text-gray-700 mb-2">Existing Files (Select to overwrite)</label>
+                     <div className="border border-gray-300 rounded-md h-48 overflow-y-auto bg-gray-50">
+                        {savesList.length === 0 ? (
+                             <div className="flex flex-col items-center justify-center h-full text-gray-500 text-sm">
+                                 <Icon name="cloud-upload" className="w-8 h-8 mb-2 opacity-50"/>
+                                 <p>No saved files yet.</p>
+                             </div>
+                        ) : (
+                             <ul className="divide-y divide-gray-200 bg-white">
+                                 {savesList.map(save => (
+                                     <li
+                                         key={save.id}
+                                         onClick={() => setSaveName(save.name)}
+                                         className={`p-3 cursor-pointer hover:bg-blue-50 transition-colors flex justify-between items-center group ${saveName === save.name ? 'bg-blue-100 ring-1 ring-inset ring-blue-500' : ''}`}
+                                     >
+                                         <div className="flex items-center overflow-hidden">
+                                             <Icon name="save" className={`w-4 h-4 mr-3 flex-shrink-0 ${saveName === save.name ? 'text-blue-600' : 'text-gray-400'}`} />
+                                             <span className={`text-sm truncate ${saveName === save.name ? 'font-medium text-blue-800' : 'text-gray-700'}`}>{save.name}</span>
+                                         </div>
+                                         <span className="text-xs text-gray-400 ml-2 flex-shrink-0 group-hover:text-gray-600">
+                                            {new Date(save.lastModified).toLocaleDateString()}
+                                         </span>
+                                     </li>
+                                 ))}
+                             </ul>
+                        )}
+                     </div>
+                </div>
+
                 <div className="mt-6 flex justify-end space-x-3">
                     <button type="button" onClick={() => setIsSaveModalOpen(false)} className="px-4 py-2 bg-white text-gray-700 border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">
                         Cancel
